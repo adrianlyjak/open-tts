@@ -44,11 +44,22 @@ const providerSettingsViews: Record<
   polly: PollySettings,
 };
 
-export const TTSSettingsTabComponent: React.FC<{
+export const PROVIDER_LABELS: Record<ModelProvider, string> = {
+  openai: "OpenAI",
+  openaicompat: "OpenAI Compatible (Advanced)",
+  azure: "Azure Speech Services",
+  elevenlabs: "ElevenLabs",
+  gemini: "Google Gemini",
+  hume: "Hume",
+  minimax: "MiniMax",
+  fish: "Fish Audio",
+  inworld: "Inworld",
+  polly: "AWS Polly",
+};
+
+export const TTSProviderSettings: React.FC<{
   store: TTSPluginSettingsStore;
-  player: AudioStore;
-}> = observer(({ store, player }) => {
-  const [isActive, setActive] = React.useState(false);
+}> = observer(({ store }) => {
   React.useEffect(() => {
     void store.migrateSettings();
     if (store.apiKeyValid === undefined) {
@@ -56,21 +67,23 @@ export const TTSSettingsTabComponent: React.FC<{
     }
   }, [store]);
   const ProviderSettings = providerSettingsViews[store.settings.modelProvider];
+  return <ProviderSettings store={store} />;
+});
+
+export const TTSSettingsTabComponent: React.FC<{
+  store: TTSPluginSettingsStore;
+  player: AudioStore;
+}> = observer(({ store, player }) => {
   return (
     <>
-      <ErrorInfoView player={player} />
+      <TTSErrorBanner player={player} />
       <SettingSection>
-        <TestVoiceComponent
-          store={store}
-          player={player}
-          isActive={isActive}
-          setActive={setActive}
-        />
+        <TTSTestVoice player={player} />
       </SettingSection>
 
       <SettingSection title="Model Provider">
         <ModelSwitcher store={store} />
-        <ProviderSettings store={store} />
+        <TTSProviderSettings store={store} />
       </SettingSection>
 
       <SettingSection title="User Interface">
@@ -120,7 +133,7 @@ const AudioOptions: React.FC<{
   );
 });
 
-const ErrorInfoView: React.FC<{
+export const TTSErrorBanner: React.FC<{
   player: AudioStore;
 }> = observer(({ player }) => {
   return (
@@ -142,19 +155,6 @@ const ErrorInfoView: React.FC<{
   );
 });
 
-const labels: Record<ModelProvider, string> = {
-  openai: "OpenAI",
-  openaicompat: "OpenAI Compatible (Advanced)",
-  azure: "Azure Speech Services",
-  elevenlabs: "ElevenLabs",
-  gemini: "Google Gemini",
-  hume: "Hume",
-  minimax: "MiniMax",
-  fish: "Fish Audio",
-  inworld: "Inworld",
-  polly: "AWS Polly",
-};
-
 const ModelSwitcher: React.FC<{
   store: TTSPluginSettingsStore;
 }> = observer(({ store }) => {
@@ -168,7 +168,10 @@ const ModelSwitcher: React.FC<{
       </div>
       <div className="setting-item-control">
         <OptionSelect
-          options={modelProviders.map((v) => ({ label: labels[v], value: v }))}
+          options={modelProviders.map((v) => ({
+            label: PROVIDER_LABELS[v],
+            value: v,
+          }))}
           value={store.settings.modelProvider}
           onChange={(v) => {
             void store.updateModelSpecificSettings(v as ModelProvider, {});
@@ -269,36 +272,40 @@ const EditorActionButtonToggle: React.FC<{
   );
 });
 
-const CacheDuration: React.FC<{
+export const TTSCacheDiskUsage: React.FC<{
   store: TTSPluginSettingsStore;
   player: AudioStore;
 }> = observer(({ store, player }) => {
-  const onChange: React.ChangeEventHandler<HTMLInputElement> =
-    React.useCallback((v: React.ChangeEvent<HTMLInputElement>) => {
-      void store.updateSettings({
-        cacheDurationMillis: +v.target.value * 1000 * 60 * 60,
-      });
-    }, []);
+  const cacheType = store.settings.cacheType;
+  const [reloadTick, setReloadTick] = React.useState(0);
   const [cacheSize, setCacheSize] = React.useState<{
     loading: boolean;
     size: number;
   }>({ loading: true, size: 0 });
   const setLoading = React.useCallback(() => {
     setCacheSize({ loading: true, size: 0 });
+    setReloadTick((n) => n + 1);
   }, []);
   React.useEffect(() => {
-    if (cacheSize.loading) {
-      player
-        .getStorageSize()
-        .then((size) => {
+    let cancelled = false;
+    setCacheSize({ loading: true, size: 0 });
+    player
+      .getStorageSize()
+      .then((size) => {
+        if (!cancelled) {
           setCacheSize({ loading: false, size });
-        })
-        .catch((e) => {
-          console.error("error getting cache size", e);
+        }
+      })
+      .catch((e) => {
+        console.error("error getting cache size", e);
+        if (!cancelled) {
           setCacheSize({ loading: false, size: 0 });
-        });
-    }
-  }, [cacheSize.loading]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [player, cacheType, reloadTick]);
 
   const [isConfirming, setIsConfirming] = React.useState(false);
   const confirmClear = React.useCallback(() => {
@@ -312,15 +319,62 @@ const CacheDuration: React.FC<{
     void player.clearStorage().then(() => {
       setCacheSize({ loading: false, size: 0 });
     });
-  }, []);
+  }, [confirmClear, player]);
+
+  return (
+    <div className="setting-item">
+      <div className="setting-item-info">
+        <div className="setting-item-name">Cache Disk Usage</div>
+        <div className="setting-item-description">
+          {cacheSize.loading ? <Spinner /> : humanFileSize(cacheSize.size)}
+        </div>
+      </div>
+      <div className="setting-item-control">
+        {isConfirming ? (
+          <>
+            <button onClick={confirmClear}>Cancel</button>
+            <button className="mod-warning" onClick={clearStorage}>
+              Delete
+            </button>
+          </>
+        ) : (
+          <>
+            <IconButton
+              tooltip="Reload"
+              icon="rotate-cw"
+              onClick={setLoading}
+            />
+            <IconButton tooltip="Clear cache" icon="trash" onClick={confirm} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const CacheDuration: React.FC<{
+  store: TTSPluginSettingsStore;
+  player: AudioStore;
+}> = observer(({ store, player }) => {
+  const onChange: React.ChangeEventHandler<HTMLInputElement> =
+    React.useCallback(
+      (v: React.ChangeEvent<HTMLInputElement>) => {
+        void store.updateSettings({
+          cacheDurationMillis: +v.target.value * 1000 * 60 * 60,
+        });
+      },
+      [store],
+    );
 
   const setCacheType: React.ChangeEventHandler<HTMLSelectElement> =
-    React.useCallback((event) => {
-      void store.updateSettings({
-        cacheType: event.target.value as "local" | "vault",
-      });
-      setCacheSize({ loading: true, size: 0 });
-    }, []);
+    React.useCallback(
+      (event) => {
+        void store.updateSettings({
+          cacheType: event.target.value as "local" | "vault",
+        });
+      },
+      [store],
+    );
   return (
     <>
       <div className="setting-item">
@@ -369,38 +423,7 @@ const CacheDuration: React.FC<{
           </span>
         </div>
       </div>
-      {/* And a line that shows the current cache usage  as well as a button to clear it */}
-      <div className="setting-item">
-        <div className="setting-item-info">
-          <div className="setting-item-name">Cache Disk Usage</div>
-          <div className="setting-item-description">
-            {cacheSize.loading ? <Spinner /> : humanFileSize(cacheSize.size)}
-          </div>
-        </div>
-        <div className="setting-item-control">
-          {isConfirming ? (
-            <>
-              <button onClick={confirmClear}>Cancel</button>
-              <button className="mod-warning" onClick={clearStorage}>
-                Delete
-              </button>
-            </>
-          ) : (
-            <>
-              <IconButton
-                tooltip="Reload"
-                icon="rotate-cw"
-                onClick={setLoading}
-              />
-              <IconButton
-                tooltip="Clear cache"
-                icon="trash"
-                onClick={confirm}
-              />
-            </>
-          )}
-        </div>
-      </div>
+      <TTSCacheDiskUsage store={store} player={player} />
     </>
   );
 });
@@ -501,12 +524,10 @@ const AudioFolderComponent: React.FC<{
   );
 });
 
-const TestVoiceComponent: React.FC<{
-  store: TTSPluginSettingsStore;
+export const TTSTestVoice: React.FC<{
   player: AudioStore;
-  isActive: boolean;
-  setActive: React.Dispatch<React.SetStateAction<boolean>>;
-}> = observer(({ store, player, isActive, setActive }) => {
+}> = observer(({ player }) => {
+  const [isActive, setActive] = React.useState(false);
   const isPlaying = player.activeText?.isPlaying && isActive;
   const isLoading = Boolean(player.activeText?.isLoading && isActive);
 
