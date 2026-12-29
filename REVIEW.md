@@ -14,7 +14,7 @@
 - **Scope credential egress.** Send credentials only to the user's configured provider endpoint with `redirect: "error"`. Check custom base URLs, shared HTTP clients, and WebSockets for credential leakage. Never send text or keys to third-party proxies or analytics.
 - **Honor cancellation.** Pass `AbortSignal` through HTTP and WebSocket calls and close sockets on abort so cancelled playback stops spending user credits.
 - **Prevent unsafe DOM injection.** Do not render unsanitized HTML from note text or API error responses, and do not inject `<style>` or `<script>` elements dynamically.
-- **Pin GitHub Actions to commit SHAs.** Pin every `uses:` reference in `.github/workflows/` to a full 40-character commit SHA with a version comment (for example, `actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4`), never a mutable branch or tag.
+- **Pin GitHub Actions and scope workflow permissions.** Pin every `uses:` reference in `.github/workflows/` to a full 40-character commit SHA with a version comment (for example, `actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4`), set top-level `permissions: {}` with `persist-credentials: false` on checkouts, and keep write or OIDC attestation permissions out of jobs that run `pnpm install`, tests, or builds.
 - **Keep dependencies and bundles lean.** Avoid heavy vendor SDKs when `fetch` or WebCrypto suffices. Keep `pnpm audit` free of vulnerabilities and watch built `dist/` and consumer bundle size.
 
 ## Integration Boundaries

@@ -11,26 +11,58 @@ on:
         required: true
         type: string
 
+permissions: {}
+
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      tarball: ${{ steps.pack.outputs.tarball }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
 
+      - name: Validate release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ver="${INPUT_VERSION#v}"
+          else
+            raw="${GITHUB_REF#refs/tags/}"
+            ver="${raw#v}"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release semver: $ver" >&2
+            exit 1
+          fi
+          pkg_ver=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          web_ver=$(node -p "JSON.parse(require('fs').readFileSync('web/package.json','utf8')).version")
+          if [ "$ver" != "$pkg_ver" ] || [ "$ver" != "$web_ver" ]; then
+            echo "Release version ($ver) does not match package.json ($pkg_ver) or web/package.json ($web_ver)" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
       - run: corepack enable
 
       - name: Verify and build
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm audit
           pnpm run lint
           pnpm run format:check
           pnpm run typecheck
@@ -40,29 +72,54 @@ jobs:
 
       - name: Pack tarball
         id: pack
+        env:
+          EXPECTED_TARBALL: open-tts-${{ steps.version.outputs.version }}.tgz
         run: |
+          set -euo pipefail
           TARBALL=$(pnpm pack | tail -n 1)
+          if [ "$TARBALL" != "$EXPECTED_TARBALL" ]; then
+            echo "Unexpected tarball name: $TARBALL (expected $EXPECTED_TARBALL)" >&2
+            exit 1
+          fi
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
           ls -lh "$TARBALL"
+
+      - name: Upload release tarball
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-tarball
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download release tarball
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-tarball
 
       - name: Attest tarball provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: ${{ steps.pack.outputs.tarball }}
+          subject-path: ${{ needs.build.outputs.tarball }}
 
       - name: Create GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          TARBALL: ${{ steps.pack.outputs.tarball }}
+          TAG: ${{ needs.build.outputs.tag }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            tag="v${INPUT_VERSION#v}"
-          else
-            tag="${GITHUB_REF#refs/tags/}"
-          fi
-          gh release create "$tag" \
-            --title="$tag" \
+          set -euo pipefail
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title="$TAG" \
             --generate-notes \
             "$TARBALL"

@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const bumpStyle = process.argv[2] || "patch";
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const parts = pkg.version.split(/[.-]/g);
@@ -12,9 +13,13 @@ if (bumpStyle === "major") {
 } else if (bumpStyle === "patch") {
   nextVersion = `${parts[0]}.${parts[1]}.${Number.parseInt(parts[2], 10) + 1}`;
 } else if (bumpStyle === "specified" && process.argv[3]) {
-  nextVersion = process.argv[3];
+  nextVersion = process.argv[3].replace(/^v/, "");
 } else {
   throw new Error(`Unsupported bump style: ${bumpStyle}`);
+}
+
+if (!SEMVER_RE.test(nextVersion)) {
+  throw new Error(`Invalid semver version: ${nextVersion}`);
 }
 
 for (const file of ["package.json", "web/package.json"]) {
