@@ -13,38 +13,39 @@ import {
   pluginSettingsStore,
 } from "../player/TTSPluginSettings";
 
-// Create mock functions for Google GenAI
-const mockList = vi.fn();
-const mockGenerateContent = vi.fn();
+const wav = "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
 
-// Mock the Google GenAI module
-vi.mock("@google/genai", () => ({
-  GoogleGenAI: vi.fn(function () {
-    return {
-      models: {
-        list: mockList,
-        generateContent: mockGenerateContent,
+function legacyAudioResponse(data = wav): Response {
+  return Response.json({
+    candidates: [
+      {
+        content: {
+          parts: [{ inlineData: { data } }],
+        },
       },
-    };
-  }),
-}));
+    ],
+  });
+}
 
 describe("Gemini Model", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   describe("convertToOptions", () => {
-    it("should convert settings to options correctly", () => {
-      const testSettings = {
+    it("converts settings to options", () => {
+      const options = geminiTextToSpeech.convertToOptions({
         ...DEFAULT_SETTINGS,
         gemini_apiKey: "test-api-key",
         gemini_ttsModel: "gemini-2.5-flash",
         gemini_ttsVoice: "Zephyr",
         gemini_ttsInstructions: "Speak naturally",
-      };
-
-      const options = geminiTextToSpeech.convertToOptions(testSettings);
+      });
 
       expect(options).toEqual({
         apiKey: "test-api-key",
@@ -54,234 +55,134 @@ describe("Gemini Model", () => {
       });
     });
 
-    it("should handle empty/undefined values", () => {
-      const testSettings = {
-        ...DEFAULT_SETTINGS,
-        gemini_apiKey: "",
-        gemini_ttsModel: "",
-        gemini_ttsVoice: "",
-        gemini_ttsInstructions: "",
-      };
+    it("requires API key for validation without calling fetch", async () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
 
-      const options = geminiTextToSpeech.convertToOptions(testSettings);
-
-      expect(options).toEqual({
-        apiKey: "",
-        model: "",
-        voice: "",
-        instructions: "",
-      });
-    });
-
-    it("should include all required fields", () => {
-      const testSettings = {
-        ...DEFAULT_SETTINGS,
-        gemini_apiKey: "test-key",
-      };
-
-      const options = geminiTextToSpeech.convertToOptions(testSettings);
-
-      expect(options).toHaveProperty("apiKey");
-      expect(options).toHaveProperty("voice");
-      expect(options).toHaveProperty("instructions");
-      expect(options).toHaveProperty("model");
-    });
-  });
-
-  describe("Model Integration", () => {
-    it("should have all required methods", () => {
-      expect(geminiTextToSpeech).toHaveProperty("call");
-      expect(geminiTextToSpeech).toHaveProperty("validateConnection");
-      expect(geminiTextToSpeech).toHaveProperty("convertToOptions");
-      expect(typeof geminiTextToSpeech.call).toBe("function");
-      expect(typeof geminiTextToSpeech.validateConnection).toBe("function");
-      expect(typeof geminiTextToSpeech.convertToOptions).toBe("function");
-    });
-
-    it("should require API key for validation", async () => {
       const result = await geminiTextToSpeech.validateConnection({
         ...DEFAULT_SETTINGS,
         gemini_apiKey: "",
       });
 
-      expect(result).toBeDefined();
       expect(result).toContain("API key");
-    });
-
-    it("should convert settings correctly with custom values", () => {
-      const testSettings = {
-        ...DEFAULT_SETTINGS,
-        gemini_apiKey: "test-key",
-        gemini_ttsModel: "gemini-2.5-flash",
-        gemini_ttsVoice: "Zephyr",
-        gemini_ttsInstructions: "Speak with emotion",
-      };
-
-      const options = geminiTextToSpeech.convertToOptions(testSettings);
-
-      expect(options.instructions).toBe("Speak with emotion");
-      expect(options.voice).toBe("Zephyr");
-      expect(options.model).toBe("gemini-2.5-flash");
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 
-  describe("Gemini Error Mapping", () => {
-    it("should handle ClientError with JSON content", () => {
-      // Create a mock ClientError that mimics the actual error structure
-      const error = new Error(
-        'got status: 400 . {"error":{"message":"API_KEY_INVALID","status":"INVALID_ARGUMENT"}}',
-      );
-      error.name = "ClientError";
-
-      // The error should be processed by mapGenAIError in the actual call
-      expect(error.message).toContain("got status: 400");
-      expect(error.message).toContain("API_KEY_INVALID");
-    });
-
-    it("should handle ClientError with malformed JSON", () => {
-      const error = new Error("got status: 500 . {invalid json");
-      error.name = "ClientError";
-
-      expect(error.message).toContain("got status: 500");
-    });
-
-    it("should extract status code from error message", () => {
-      const errorMessages = [
-        'got status: 400 . {"error":"bad request"}',
-        'got status: 401 . {"error":"unauthorized"}',
-        'got status: 429 . {"error":"rate limited"}',
-        'got status: 500 . {"error":"server error"}',
-      ];
-
-      errorMessages.forEach((message) => {
-        const statusMatch = message.match(/got status: (\d+)/);
-        expect(statusMatch).not.toBeNull();
-        if (statusMatch) {
-          const statusCode = parseInt(statusMatch[1]);
-          expect(statusCode).toBeGreaterThan(0);
-          expect(statusCode).toBeLessThan(600);
-        }
-      });
-    });
-
-    it("should parse JSON from error message", () => {
-      const errorMessage =
-        'got status: 400 . {"error":{"message":"API_KEY_INVALID","status":"INVALID_ARGUMENT"}}';
-      const jsonMatch = errorMessage.match(/got status: \d+ \. (.+)$/);
-
-      expect(jsonMatch).not.toBeNull();
-      if (jsonMatch) {
-        try {
-          const parsedJson = JSON.parse(jsonMatch[1]);
-          expect(parsedJson).toHaveProperty("error");
-          expect(parsedJson.error.message).toBe("API_KEY_INVALID");
-        } catch {
-          // This test verifies the JSON structure, not actual parsing
-        }
-      }
-    });
-
-    it("should identify API key validation scenarios", () => {
-      const apiKeyErrors = [
-        "API_KEY_INVALID: The provided API key is invalid",
-        'got status: 400 . {"error":{"message":"API_KEY_INVALID"}}',
-        "Invalid API key provided",
-      ];
-
-      apiKeyErrors.forEach((errorMsg) => {
-        const hasApiKeyError =
-          errorMsg.includes("API_KEY_INVALID") ||
-          errorMsg.includes("Invalid API key") ||
-          (errorMsg.includes("invalid") && errorMsg.includes("key"));
-        expect(hasApiKeyError).toBe(true);
-      });
-    });
-  });
-
-  describe("API Integration (Mocked)", () => {
-    it("should validate API key successfully", async () => {
-      mockList.mockResolvedValue([{ name: "gemini-pro" }]);
+  describe("validateApiKeyGemini", () => {
+    it("validates API key via models endpoint", async () => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ models: [] }));
+      vi.stubGlobal("fetch", fetchMock);
 
       const result = await validateApiKeyGemini("test-key");
 
-      expect(mockList).toHaveBeenCalled();
-      expect(result).toBeUndefined(); // undefined means success
-    });
-
-    it("should handle API key invalid error", async () => {
-      const error = new Error(
-        'got status: 400 . {"error":{"message":"API_KEY_INVALID","status":"INVALID_ARGUMENT"}}',
-      );
-      error.name = "ClientError";
-      mockList.mockRejectedValue(error);
-
-      const result = await validateApiKeyGemini("invalid-key");
-
-      expect(mockList).toHaveBeenCalled();
-      expect(result).toBe("Invalid API key");
-    });
-
-    it("should handle permission denied error", async () => {
-      const error = new Error(
-        'got status: 403 . {"error":{"message":"PERMISSION_DENIED","status":"PERMISSION_DENIED"}}',
-      );
-      error.name = "ClientError";
-      mockList.mockRejectedValue(error);
-
-      const result = await validateApiKeyGemini("forbidden-key");
-
-      expect(result).toBe(
-        "HTTP error code 403: Request failed 'PERMISSION_DENIED'",
+      expect(result).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+        {
+          method: "GET",
+          redirect: "error",
+          headers: { "x-goog-api-key": "test-key" },
+        },
       );
     });
 
-    it("should handle quota exceeded error", async () => {
-      const error = new Error(
-        'got status: 429 . {"error":{"message":"RESOURCE_EXHAUSTED","status":"RESOURCE_EXHAUSTED"}}',
-      );
-      error.name = "ClientError";
-      mockList.mockRejectedValue(error);
-
-      const result = await validateApiKeyGemini("quota-key");
-
-      expect(result).toBe(
-        "HTTP error code 429: Request failed 'RESOURCE_EXHAUSTED'",
-      );
-    });
-
-    it("should make a TTS call and return audio", async () => {
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  inlineData: {
-                    data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
-                  },
-                },
-              ],
-            },
+    it.each([
+      [
+        400,
+        {
+          error: {
+            message: "API key not valid.",
+            status: "INVALID_ARGUMENT",
+            details: [{ reason: "API_KEY_INVALID" }],
           },
-        ],
-      };
-      mockGenerateContent.mockResolvedValue(mockResponse);
+        },
+        "Invalid API key",
+      ],
+      [
+        403,
+        {
+          error: {
+            message: "PERMISSION_DENIED",
+            status: "PERMISSION_DENIED",
+          },
+        },
+        "HTTP error code 403: Request failed 'PERMISSION_DENIED'",
+      ],
+      [
+        429,
+        {
+          error: {
+            message: "RESOURCE_EXHAUSTED",
+            status: "RESOURCE_EXHAUSTED",
+          },
+        },
+        "HTTP error code 429: Request failed 'RESOURCE_EXHAUSTED'",
+      ],
+    ])(
+      "maps validation HTTP %i response",
+      async (status, payload, expected) => {
+        const fetchMock = vi
+          .fn<typeof fetch>()
+          .mockResolvedValue(Response.json(payload, { status }));
+        vi.stubGlobal("fetch", fetchMock);
 
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Zephyr",
-        instructions: "Test instructions",
-      };
+        expect(await validateApiKeyGemini("bad-key")).toBe(expected);
+      },
+    );
+  });
+
+  describe("legacy generateContent transport (Gemini 2.5)", () => {
+    it("sends generateContent REST request with prompt, voice, and AbortSignal and returns PCM", async () => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(legacyAudioResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      const { signal } = new AbortController();
 
       const result = await geminiCallTextToSpeech(
         "Hello world",
-        options,
+        {
+          apiKey: "test-key",
+          model: "gemini-2.5-flash",
+          voice: "Echo",
+          instructions: "Speak with emotion",
+        },
         DEFAULT_SETTINGS,
-        {},
+        { textBefore: "Previous text" },
+        signal,
       );
 
-      expect(mockGenerateContent).toHaveBeenCalled();
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      );
+      expect(request).toMatchObject({
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": "test-key",
+        },
+        signal,
+      });
+
+      const body = JSON.parse(String(request?.body));
+      const promptText = body.contents[0].parts[0].text;
+      expect(promptText).toContain("Speak with emotion");
+      expect(promptText).toContain("Previous text");
+      expect(promptText).toContain("Content: Hello world");
+      expect(body.generationConfig).toEqual({
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: "Echo" },
+          },
+        },
+      });
+
       expect(result.data).toBeInstanceOf(ArrayBuffer);
       expect(result.format).toBe("pcm");
       expect(result.pcmMetadata).toEqual({
@@ -291,176 +192,33 @@ describe("Gemini Model", () => {
       });
     });
 
-    it("should construct prompt with instructions and context", async () => {
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  inlineData: {
-                    data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      mockGenerateContent.mockResolvedValue(mockResponse);
-
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Zephyr",
-        instructions: "Speak with emotion",
-      };
-
-      await geminiCallTextToSpeech("Hello world", options, DEFAULT_SETTINGS, {
-        textBefore: "Previous text",
-      });
-
-      const callArgs = mockGenerateContent.mock.calls[0][0];
-      const promptText = callArgs.contents[0].parts[0].text;
-
-      expect(promptText).toContain("Speak with emotion");
-      expect(promptText).toContain("Previous text");
-      expect(promptText).toContain("Content: Hello world");
-      expect(
-        callArgs.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
-      ).toBe("Zephyr");
-    });
-
-    it("should construct prompt without context when contextMode is false", async () => {
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  inlineData: {
-                    data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      mockGenerateContent.mockResolvedValue(mockResponse);
-
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Zephyr",
-        instructions: "Read clearly",
-      };
-
-      await geminiCallTextToSpeech(
-        "Hello world",
-        options,
-        DEFAULT_SETTINGS,
-        {},
-      );
-
-      const callArgs = mockGenerateContent.mock.calls[0][0];
-      const promptText = callArgs.contents[0].parts[0].text;
-
-      expect(promptText).toContain("Read clearly");
-      expect(promptText).toContain("Content: Hello world");
-      expect(promptText).not.toContain("Should not appear");
-    });
-
-    it("should handle empty instructions gracefully", async () => {
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  inlineData: {
-                    data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      mockGenerateContent.mockResolvedValue(mockResponse);
-
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Zephyr",
-        instructions: "",
-      };
-
-      await geminiCallTextToSpeech(
-        "Hello world",
-        options,
-        DEFAULT_SETTINGS,
-        {},
-      );
-
-      const callArgs = mockGenerateContent.mock.calls[0][0];
-      const promptText = callArgs.contents[0].parts[0].text;
-
-      expect(promptText).toContain("Content: Hello world");
-      expect(mockGenerateContent).toHaveBeenCalled();
-    });
-
-    it("should use correct voice configuration", async () => {
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  inlineData: {
-                    data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      mockGenerateContent.mockResolvedValue(mockResponse);
-
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Echo",
-        instructions: "Test",
-      };
-
-      await geminiCallTextToSpeech("Test", options, DEFAULT_SETTINGS, {});
-
-      const callArgs = mockGenerateContent.mock.calls[0][0];
-
-      expect(
-        callArgs.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
-      ).toBe("Echo");
-    });
-
-    it("should handle TTS generation errors", async () => {
-      const error = new Error(
-        'got status: 500 . {"error":{"message":"INTERNAL","status":"INTERNAL"}}',
-      );
-      error.name = "ClientError";
-      mockGenerateContent.mockRejectedValue(error);
-
-      const options = {
-        apiKey: "test-key",
-        model: "gemini-2.5-flash",
-        voice: "Zephyr",
-        instructions: "Test",
-      };
+    it("omits speechConfig when voice is empty and maps HTTP 500 errors", async () => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          Response.json(
+            { error: { message: "INTERNAL", status: "INTERNAL" } },
+            { status: 500 },
+          ),
+        );
+      vi.stubGlobal("fetch", fetchMock);
 
       await expect(
-        geminiCallTextToSpeech("Test", options, DEFAULT_SETTINGS, {}),
+        geminiCallTextToSpeech(
+          "Test",
+          {
+            apiKey: "test-key",
+            model: "gemini-2.5-flash",
+            voice: "",
+            instructions: "",
+          },
+          DEFAULT_SETTINGS,
+          {},
+        ),
       ).rejects.toThrow("Request failed 'INTERNAL'");
+
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      expect(body.generationConfig).toEqual({ responseModalities: ["AUDIO"] });
     });
   });
 });
@@ -475,7 +233,6 @@ describe("Gemini 3.8 text to speech", () => {
     vi.unstubAllGlobals();
   });
 
-  const wav = "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
   const cutoff = Date.parse(`${GEMINI_RETIREMENT_DATE}T00:00:00Z`);
 
   it.each(["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"])(
@@ -508,15 +265,10 @@ describe("Gemini 3.8 text to speech", () => {
     async (model) => {
       vi.useFakeTimers();
       vi.setSystemTime(cutoff - 1);
-      mockGenerateContent.mockResolvedValue({
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { data: wav } }],
-            },
-          },
-        ],
-      });
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(legacyAudioResponse());
+      vi.stubGlobal("fetch", fetchMock);
 
       const result = await geminiCallTextToSpeech(
         "Hello",
@@ -524,7 +276,8 @@ describe("Gemini 3.8 text to speech", () => {
         DEFAULT_SETTINGS,
       );
 
-      expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toContain(":generateContent");
       expect(result.format).toBe("pcm");
     },
   );
@@ -553,8 +306,10 @@ describe("Gemini 3.8 text to speech", () => {
         DEFAULT_SETTINGS,
       );
 
-      expect(mockGenerateContent).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+      );
       const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
       expect(body.model).toBe(GEMINI_FLASH_LITE_TTS);
       expect(result.format).toBe("wav");
@@ -564,11 +319,19 @@ describe("Gemini 3.8 text to speech", () => {
   it("maps early 404 NOT_FOUND on retiring Gemini model to concise non-retryable unavailable error", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(cutoff - 10_000);
-    const error = new Error(
-      'got status: 404 . {"error":{"code":404,"message":"Model not found","status":"NOT_FOUND"}}',
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message: "Model not found",
+            status: "NOT_FOUND",
+          },
+        },
+        { status: 404 },
+      ),
     );
-    error.name = "ClientError";
-    mockGenerateContent.mockRejectedValue(error);
+    vi.stubGlobal("fetch", fetchMock);
 
     const err = await geminiCallTextToSpeech(
       "Hello",

@@ -12,11 +12,6 @@ import { ChunkLoader } from "./ChunkLoader";
 import { FakeAudioSink, createTestModel } from "../test-utils";
 import { TTSErrorInfo } from "../models/tts-model";
 
-vi.mock("obsidian", () => ({
-  requestUrl: vi.fn(),
-  debounce: () => vi.fn(),
-}));
-
 describe("AudioStore", () => {
   let store: AudioStore;
 
@@ -828,6 +823,32 @@ describe("AudioStore", () => {
         process.off("unhandledRejection", onUnhandled);
       }
     });
+  });
+
+  test("defers startup cache expiry by 30s and cancels it on destroy", () => {
+    vi.useFakeTimers();
+    const expire = vi.fn().mockResolvedValue(undefined);
+    const storage: AudioCache = {
+      ...memoryStorage(),
+      expire,
+    };
+
+    const deferred = createStore({ storage });
+    expect(expire).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(29_999);
+    expect(expire).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(expire).toHaveBeenCalledTimes(1);
+    deferred.destroy();
+
+    expire.mockClear();
+    const cancelled = createStore({ storage });
+    cancelled.destroy();
+    vi.advanceTimersByTime(60_000);
+    expect(expire).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });
 

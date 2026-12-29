@@ -8,10 +8,6 @@ import { GEMINI_RETIREMENT_DATE } from "../models/gemini";
 import { OPENAI_API_URL, OPENAI_RETIREMENT_DATE } from "../models/openai";
 
 describe("pluginSettingsStore", () => {
-  vi.mock("obsidian", () => ({
-    requestUrl: vi.fn(),
-    debounce: () => vi.fn(),
-  }));
   it("should load default settings when data is undefined", async () => {
     const loadData = async () => undefined;
     const saveData = async (data: unknown) => {};
@@ -406,5 +402,26 @@ describe("pluginSettingsStore", () => {
     });
     expect(store.settings.cacheType).toEqual("vault");
     expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fire network API key validation on startup", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const store = await pluginSettingsStore(
+        async () => ({
+          ...DEFAULT_SETTINGS,
+          modelProvider: "openai",
+          openai_apiKey: "sk-test",
+        }),
+        async () => {},
+      );
+      vi.advanceTimersByTime(2000);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(store.apiKeyValid).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

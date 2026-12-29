@@ -1,13 +1,13 @@
 # open-tts
 
-Platform-agnostic text-to-speech playback engine, multi-provider registry, browser audio/storage adapters, and shared React UI components used by [Aloud](https://github.com/adrianlyjak/obsidian-aloud-tts).
+General web and TypeScript library for streaming text-to-speech playback across multiple providers (OpenAI, Gemini, ElevenLabs, Hume, Azure, MiniMax, Fish Audio, Inworld, AWS Polly, and OpenAI-compatible endpoints). Powers [Aloud](https://github.com/adrianlyjak/obsidian-aloud-tts) for Obsidian and runs standalone in web apps.
 
 ## Exports
 
-- `open-tts` — playback store, chunk player, settings store, and TTS provider registry
-- `open-tts/browser` — `WebAudioSink`, `IndexedDBAudioStorage`, and `MediaSessionControls`
-- `open-tts/ui` — shared React player, settings UI, visualizer, and CodeMirror core
-- `open-tts/testing` — `FakeAudioSink` and test store factories
+- `open-tts`: playback store, chunk player, settings store, and provider registry
+- `open-tts/browser`: `WebAudioSink` (eager or lazy MediaSource), `IndexedDBAudioStorage`, and `MediaSessionControls`
+- `open-tts/ui`: shared React player, settings UI, audio visualizer, and CodeMirror highlighting core
+- `open-tts/testing`: `FakeAudioSink` and test store factories
 
 ## Development
 

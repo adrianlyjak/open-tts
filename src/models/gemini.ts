@@ -1,4 +1,3 @@
-import { Content, GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { base64ToArrayBuffer } from "../util/misc";
 import {
   createModelUnavailableError,
@@ -105,108 +104,68 @@ export const geminiTextToSpeech: TTSModel = {
   },
 };
 
+async function parseGeminiErrorResponse(
+  response: Response,
+): Promise<TTSErrorInfo> {
+  let errorDetails: ErrorMessage | undefined;
+  let status = `HTTP ${response.status} error`;
+  try {
+    const parsed = (await response.json()) as {
+      error?: {
+        message?: string;
+        status?: string;
+        code?: string | number;
+        details?: unknown;
+      };
+    };
+    if (parsed?.error) {
+      status = parsed.error.status || String(parsed.error.code || status);
+      errorDetails = {
+        error: {
+          message: parsed.error.message || "Unknown error",
+          type: parsed.error.status || String(parsed.error.code || "unknown"),
+          code: String(parsed.error.code || response.status),
+          param: parsed.error.details || null,
+        },
+      };
+    }
+  } catch {
+    // non-JSON error body
+  }
+  return new TTSErrorInfo(status, errorDetails, response.status);
+}
+
 export async function validateApiKeyGemini(
   apiKey: string,
 ): Promise<string | undefined> {
-  const ai = new GoogleGenAI({ apiKey });
   try {
-    await ai.models.list();
-  } catch (error) {
-    const mapped = mapGenAIError(error);
+    const response = await fetch(`${GEMINI_API_URL}/v1beta/models?pageSize=1`, {
+      method: "GET",
+      redirect: "error",
+      headers: { "x-goog-api-key": apiKey },
+    });
+    if (response.ok) {
+      return undefined;
+    }
+    const mapped = await parseGeminiErrorResponse(response);
     if (
       mapped.httpErrorCode === 400 &&
       JSON.stringify(mapped).includes("API_KEY_INVALID")
     ) {
       return "Invalid API key";
-    } else if (mapped.httpErrorCode !== undefined) {
-      return `HTTP error code ${mapped.httpErrorCode}: ${mapped.message}`;
-    } else {
-      return mapped.message;
     }
+    return `HTTP error code ${mapped.httpErrorCode}: ${mapped.message}`;
+  } catch (error) {
+    return error instanceof Error ? error.message : "Unknown error";
   }
 }
 
-/**
- * reraises the exception as a TTSErrorInfo, mapping google gen ai error to a tts error info
- */
-function mapGenAIError(error: unknown): TTSErrorInfo {
-  if (!(error instanceof Error)) {
-    return new TTSErrorInfo("unknown", {
-      error: {
-        message: "Unknown error type",
-        type: "unknown",
-        code: "unknown",
-        param: null,
-      },
-    });
-  } else if (error.name !== "ClientError") {
-    return new TTSErrorInfo(error.name, {
-      error: {
-        message: error.message,
-        type: error.name,
-        code: "unknown",
-        param: null,
-      },
-    });
-  }
-
-  // Extract JSON from error message if present
-  // Format: "got status: {statusCode} . {jsonObject}"
-  const message = error.message;
-  const jsonStart = message.indexOf(". {");
-
-  if (jsonStart !== -1) {
-    try {
-      const jsonStr = message.substring(jsonStart + 2); // Skip '. '
-      const geminiResponse = JSON.parse(jsonStr);
-
-      if (geminiResponse.error) {
-        const geminiError = geminiResponse.error;
-
-        // Extract HTTP status code from message prefix
-        const statusMatch = message.match(/got status: (\d+)/);
-        const httpErrorCode = statusMatch
-          ? parseInt(statusMatch[1], 10)
-          : undefined;
-
-        // Map to ErrorMessage format expected by TTSErrorInfo
-        const errorDetails = {
-          error: {
-            message: geminiError.message || "Unknown error",
-            type: geminiError.status || "unknown",
-            code: String(geminiError.code || "unknown"),
-            param: geminiError.details || null,
-          },
-        };
-
-        return new TTSErrorInfo(
-          geminiError.status || error.name,
-          errorDetails,
-          httpErrorCode,
-        );
-      }
-    } catch (parseError) {
-      console.warn("Failed to parse Gemini error JSON:", parseError);
-      return new TTSErrorInfo(error.name || "ClientError", {
-        error: {
-          message: error.message,
-          type: error.name,
-          code: "unknown",
-          param: null,
-        },
-      });
-    }
-  }
-
-  // Fallback for any other error format
-  return new TTSErrorInfo(error.name || "ClientError", {
-    error: {
-      message: error.message,
-      type: error.name || "unknown",
-      code: "unknown",
-      param: null,
-    },
-  });
+interface GenerateContentResponse {
+  candidates?: {
+    content?: {
+      parts?: { inlineData?: { data?: string } }[];
+    };
+  }[];
 }
 
 export async function geminiCallTextToSpeech(
@@ -232,30 +191,54 @@ export async function geminiCallTextToSpeech(
     return generateSpeechInteraction(text, model, options, signal);
   }
 
-  const ai = new GoogleGenAI({ apiKey: options.apiKey });
-  let response: GenerateContentResponse;
-  try {
-    // The @google/genai SDK does not currently expose AbortSignal, so we race
-    // the SDK promise against the signal to free the caller on cancel. The
-    // underlying HTTPS request may continue in the background.
-    const generate = ai.models.generateContent({
-      model,
-      contents: formatMessages(options.instructions, context, text),
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: options.voice && {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: options.voice },
-          },
-        },
+  return generateSpeechLegacy(
+    text,
+    model,
+    options,
+    context,
+    signal,
+    modelEntry,
+    replacement,
+  );
+}
+
+async function generateSpeechLegacy(
+  text: string,
+  model: string,
+  options: TTSModelOptions,
+  context: AudioTextContext,
+  signal: AbortSignal | undefined,
+  modelEntry: GeminiModel | undefined,
+  replacement: string,
+): Promise<AudioData> {
+  const response = await fetch(
+    `${GEMINI_API_URL}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": options.apiKey ?? "",
       },
-    });
-    response = signal ? await raceAbort(generate, signal) : await generate;
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error;
-    }
-    const mapped = mapGenAIError(error);
+      signal,
+      body: JSON.stringify({
+        contents: formatMessages(options.instructions, context, text),
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          ...(options.voice && {
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: options.voice },
+              },
+            },
+          }),
+        },
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    const mapped = await parseGeminiErrorResponse(response);
     if (
       modelEntry?.retiresOn &&
       (mapped.httpErrorCode === 404 ||
@@ -266,7 +249,9 @@ export async function geminiCallTextToSpeech(
     }
     throw mapped;
   }
-  const res = response.candidates?.[0]?.content?.parts?.[0];
+
+  const body = (await response.json()) as GenerateContentResponse;
+  const res = body.candidates?.[0]?.content?.parts?.[0];
   const generation = res?.inlineData?.data;
   if (!generation) {
     console.error("Gemini response missing generations:", res);
@@ -332,32 +317,7 @@ async function generateSpeechInteraction(
   });
 
   if (!response.ok) {
-    let errorDetails: ErrorMessage | undefined;
-    let status = `HTTP ${response.status} error`;
-    try {
-      const parsed = (await response.json()) as {
-        error?: {
-          message?: string;
-          status?: string;
-          code?: string | number;
-          details?: unknown;
-        };
-      };
-      if (parsed?.error) {
-        status = parsed.error.status || String(parsed.error.code || status);
-        errorDetails = {
-          error: {
-            message: parsed.error.message || "Unknown error",
-            type: parsed.error.status || String(parsed.error.code || "unknown"),
-            code: String(parsed.error.code || response.status),
-            param: parsed.error.details || null,
-          },
-        };
-      }
-    } catch {
-      // non-JSON error body
-    }
-    throw new TTSErrorInfo(status, errorDetails, response.status);
+    throw await parseGeminiErrorResponse(response);
   }
 
   const { steps }: SpeechInteractionResponse = await response.json();
@@ -372,38 +332,16 @@ async function generateSpeechInteraction(
   return { data: base64ToArrayBuffer(audio.data), format: "wav" };
 }
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(new DOMException("Aborted", "AbortError"));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener("abort", onAbort);
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(
-          error instanceof Error || error instanceof DOMException
-            ? error
-            : new Error(String(error)),
-        );
-      },
-    );
-  });
+interface GeminiContent {
+  role: "user";
+  parts: { text: string }[];
 }
 
 function formatMessages(
   instructions: string | undefined,
   context: AudioTextContext = {},
   text: string,
-): Content[] {
+): GeminiContent[] {
   let prompt =
     'Read aloud only the final content that is prefixed with "Content: ". Do not read any other text. Do not read the "Content: " prefix.';
   if (instructions) {

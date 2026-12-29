@@ -397,7 +397,6 @@ export async function pluginSettingsStore(
     },
   );
   await store.migrateSettings();
-  store.checkApiKey();
   return store;
 }
 

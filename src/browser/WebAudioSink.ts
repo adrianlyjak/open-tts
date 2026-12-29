@@ -12,8 +12,10 @@ export class WebAudioSink implements AudioSink {
   _completionChecker?: number = undefined;
   _lastActivePlayPosition = 0;
   _audio: HTMLAudioElement;
-  private _sourceBuffer: SourceBuffer;
+  private _sourceBuffer: SourceBuffer | undefined;
+  private _initPromise: Promise<SourceBuffer> | undefined;
   private _objectUrl: string | undefined;
+  private _destroyed = false;
   _isPlaying = false;
 
   get audioElement(): HTMLAudioElement {
@@ -21,8 +23,8 @@ export class WebAudioSink implements AudioSink {
   }
 
   get bufferedStart(): number | undefined {
-    const buffered = this._sourceBuffer.buffered;
-    return buffered.length > 0 ? buffered.start(0) : undefined;
+    const buffered = this._sourceBuffer?.buffered;
+    return buffered && buffered.length > 0 ? buffered.start(0) : undefined;
   }
 
   async decodeAudioData(audio: ArrayBuffer): Promise<DecodedAudioData> {
@@ -41,36 +43,26 @@ export class WebAudioSink implements AudioSink {
     );
   }
 
+  /** Creates a sink without allocating a MediaSource until first media load. */
+  static createLazy(): WebAudioSink {
+    return new WebAudioSink();
+  }
+
   static async create(): Promise<WebAudioSink> {
-    const preferMMS = false;
-    const managedMediaSource = (window as WindowWithManagedMediaSource)
-      .ManagedMediaSource;
-    const sources = preferMMS
-      ? [managedMediaSource, window.MediaSource]
-      : [window.MediaSource, managedMediaSource];
-    const Source = sources.filter((x) => !!x)[0];
-    if (!Source) {
-      throw new Error("No MediaSource available");
-    }
-    const audioSource = new Source();
-    const audio = new Audio();
-
-    audio.disableRemotePlayback = true;
-    audio.controls = true;
-
-    const objectUrl = URL.createObjectURL(audioSource);
-    audio.src = objectUrl;
-    await once("sourceopen", audioSource);
-
-    const sourceBuffer = audioSource.addSourceBuffer("audio/mpeg");
-    await onceBuffUpdateEnd(sourceBuffer);
-    const sink = new WebAudioSink(audio, sourceBuffer);
-    sink._objectUrl = objectUrl;
+    const sink = new WebAudioSink();
+    await sink.ensureReady();
     return sink;
   }
 
-  constructor(_audio: HTMLAudioElement, _sourceBuffer: SourceBuffer) {
-    this._audio = _audio;
+  constructor(_audio?: HTMLAudioElement, _sourceBuffer?: SourceBuffer) {
+    if (_audio) {
+      this._audio = _audio;
+    } else {
+      const audio = new Audio();
+      audio.disableRemotePlayback = true;
+      audio.controls = true;
+      this._audio = audio;
+    }
     this._sourceBuffer = _sourceBuffer;
     mobx.makeObservable(this, {
       _trackStatus: mobx.observable,
@@ -89,6 +81,53 @@ export class WebAudioSink implements AudioSink {
     this._audio.addEventListener("play", this._onplay);
     this._audio.addEventListener("pause", this._onpause);
     this._audio.addEventListener("seeked", this._onseeked);
+  }
+
+  ensureReady(): Promise<SourceBuffer> {
+    if (this._destroyed) {
+      return Promise.reject(new Error("WebAudioSink has been destroyed"));
+    }
+    if (this._sourceBuffer) {
+      return Promise.resolve(this._sourceBuffer);
+    }
+    if (this._initPromise) {
+      return this._initPromise;
+    }
+    this._initPromise = this._initMediaSource().catch((err) => {
+      this._initPromise = undefined;
+      throw err;
+    });
+    return this._initPromise;
+  }
+
+  private async _initMediaSource(): Promise<SourceBuffer> {
+    const managedMediaSource = (window as WindowWithManagedMediaSource)
+      .ManagedMediaSource;
+    const Source = [window.MediaSource, managedMediaSource].find(Boolean);
+    if (!Source) {
+      throw new Error("No MediaSource available");
+    }
+    const audioSource = new Source();
+    const objectUrl = URL.createObjectURL(audioSource);
+    this._objectUrl = objectUrl;
+    this._audio.src = objectUrl;
+    await once("sourceopen", audioSource);
+
+    if (this._destroyed) {
+      this._revokeObjectUrl();
+      throw new Error("WebAudioSink has been destroyed");
+    }
+
+    const sourceBuffer = audioSource.addSourceBuffer("audio/mpeg");
+    await onceBuffUpdateEnd(sourceBuffer);
+
+    if (this._destroyed) {
+      this._revokeObjectUrl();
+      throw new Error("WebAudioSink has been destroyed");
+    }
+
+    this._sourceBuffer = sourceBuffer;
+    return sourceBuffer;
   }
 
   seek(seconds: number = 1): void {
@@ -116,8 +155,11 @@ export class WebAudioSink implements AudioSink {
   }
 
   private getTrackStatus(): TrackStatus {
+    const buff = this._sourceBuffer?.buffered;
+    if (!buff) {
+      return this._audio.paused ? "paused" : "playing";
+    }
     const position = this._audio.currentTime;
-    const buff = this._sourceBuffer.buffered;
     const lastIndex = buff.length - 1;
     const duration = buff.length > 0 ? buff.end(lastIndex) : undefined;
     let safeMargin = 0;
@@ -140,31 +182,33 @@ export class WebAudioSink implements AudioSink {
   }
 
   async switchMedia(data: ArrayBuffer): Promise<void> {
-    await onceBuffUpdateEnd(this._sourceBuffer);
-    const buffered = this._sourceBuffer.buffered;
+    const sb = await this.ensureReady();
+    await onceBuffUpdateEnd(sb);
+    const buffered = sb.buffered;
     if (buffered.length > 0) {
       const end = buffered.end(buffered.length - 1);
-      this._sourceBuffer.remove(0, end);
+      sb.remove(0, end);
       this._audio.currentTime = 0;
-      await onceBuffUpdateEnd(this._sourceBuffer);
-      this._sourceBuffer.timestampOffset = 0;
-      await onceBuffUpdateEnd(this._sourceBuffer);
+      await onceBuffUpdateEnd(sb);
+      sb.timestampOffset = 0;
+      await onceBuffUpdateEnd(sb);
     }
-    this._sourceBuffer.appendBuffer(data);
-    await onceBuffUpdateEnd(this._sourceBuffer);
+    sb.appendBuffer(data);
+    await onceBuffUpdateEnd(sb);
     this.loopCheckCompletion();
     this._updateTrackStatus();
   }
 
   async appendMedia(data: ArrayBuffer): Promise<void> {
-    await onceBuffUpdateEnd(this._sourceBuffer);
-    const buffered = this._sourceBuffer.buffered;
+    const sb = await this.ensureReady();
+    await onceBuffUpdateEnd(sb);
+    const buffered = sb.buffered;
     if (buffered.length > 0) {
-      this._sourceBuffer.timestampOffset = buffered.end(buffered.length - 1);
-      await onceBuffUpdateEnd(this._sourceBuffer);
+      sb.timestampOffset = buffered.end(buffered.length - 1);
+      await onceBuffUpdateEnd(sb);
     }
-    this._sourceBuffer.appendBuffer(data);
-    await onceBuffUpdateEnd(this._sourceBuffer);
+    sb.appendBuffer(data);
+    await onceBuffUpdateEnd(sb);
     await this._evictOldBufferData();
     this.loopCheckCompletion();
     this._updateTrackStatus();
@@ -173,8 +217,10 @@ export class WebAudioSink implements AudioSink {
   private static readonly MAX_BUFFER_BEHIND_SECS = 60;
 
   private async _evictOldBufferData(): Promise<void> {
+    const sb = this._sourceBuffer;
+    if (!sb) return;
     try {
-      const buffered = this._sourceBuffer.buffered;
+      const buffered = sb.buffered;
       if (buffered.length === 0) return;
 
       const currentTime = this._audio.currentTime;
@@ -183,8 +229,8 @@ export class WebAudioSink implements AudioSink {
 
       if (behindAmount > WebAudioSink.MAX_BUFFER_BEHIND_SECS) {
         const removeEnd = currentTime - WebAudioSink.MAX_BUFFER_BEHIND_SECS;
-        this._sourceBuffer.remove(bufferStart, removeEnd);
-        await onceBuffUpdateEnd(this._sourceBuffer);
+        sb.remove(bufferStart, removeEnd);
+        await onceBuffUpdateEnd(sb);
       }
     } catch (e) {
       console.warn("Failed to evict old SourceBuffer data:", e);
@@ -197,7 +243,8 @@ export class WebAudioSink implements AudioSink {
   }
 
   async clearMedia(): Promise<void> {
-    if (this._sourceBuffer.buffered.length > 0) {
+    const sb = this._sourceBuffer;
+    if (sb && sb.buffered.length > 0) {
       const wasZero = this._audio.currentTime === 0;
       let seekComplete: CancellablePromise<void> | undefined;
       if (!wasZero) {
@@ -210,10 +257,10 @@ export class WebAudioSink implements AudioSink {
           ).thenCancellable(() => undefined);
         }
       }
-      this._sourceBuffer.remove(0, this._sourceBuffer.buffered.end(0));
-      await onceBuffUpdateEnd(this._sourceBuffer);
-      this._sourceBuffer.timestampOffset = 0;
-      await onceBuffUpdateEnd(this._sourceBuffer);
+      sb.remove(0, sb.buffered.end(0));
+      await onceBuffUpdateEnd(sb);
+      sb.timestampOffset = 0;
+      await onceBuffUpdateEnd(sb);
       if (seekComplete) {
         await CancellablePromise.race([
           CancellablePromise.delay(500),
@@ -231,6 +278,9 @@ export class WebAudioSink implements AudioSink {
   private loopCheckCompletion(): void {
     window.clearTimeout(this._completionChecker);
     const sb = this._sourceBuffer;
+    if (!sb) {
+      return;
+    }
     const audio = this._audio;
     const buff = sb.buffered;
     if (buff.length === 0) {
@@ -268,14 +318,13 @@ export class WebAudioSink implements AudioSink {
   };
 
   _onseeked = (): void => {
-    if (!this._sourceBuffer.buffered.length) {
+    const sb = this._sourceBuffer;
+    if (!sb || !sb.buffered.length) {
       this._audio.currentTime = 0;
-    } else if (
-      this.audioElement.currentTime > this._sourceBuffer.buffered.end(0)
-    ) {
-      this._audio.currentTime = this._sourceBuffer.buffered.end(0);
-    } else if (this._audio.currentTime < this._sourceBuffer.buffered.start(0)) {
-      this._audio.currentTime = this._sourceBuffer.buffered.start(0);
+    } else if (this.audioElement.currentTime > sb.buffered.end(0)) {
+      this._audio.currentTime = sb.buffered.end(0);
+    } else if (this.audioElement.currentTime < sb.buffered.start(0)) {
+      this._audio.currentTime = sb.buffered.start(0);
     }
     this._updateTrackStatus();
     this.loopCheckCompletion();
@@ -286,14 +335,22 @@ export class WebAudioSink implements AudioSink {
     this.play();
   }
 
+  private _revokeObjectUrl(): void {
+    if (this._objectUrl) {
+      URL.revokeObjectURL(this._objectUrl);
+      this._objectUrl = undefined;
+    }
+  }
+
   destroy(): void {
+    this._destroyed = true;
     window.clearTimeout(this._completionChecker);
     this._audio.removeEventListener("play", this._onplay);
     this._audio.removeEventListener("pause", this._onpause);
     this._audio.removeEventListener("seeked", this._onseeked);
     this._audio.pause();
     try {
-      if (this._sourceBuffer.buffered.length > 0) {
+      if (this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
         this._sourceBuffer.remove(
           0,
           this._sourceBuffer.buffered.end(
@@ -306,10 +363,7 @@ export class WebAudioSink implements AudioSink {
     }
     this._audio.removeAttribute("src");
     this._audio.load();
-    if (this._objectUrl) {
-      URL.revokeObjectURL(this._objectUrl);
-      this._objectUrl = undefined;
-    }
+    this._revokeObjectUrl();
   }
 }
 
