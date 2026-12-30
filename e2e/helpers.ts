@@ -62,32 +62,75 @@ export function getOpenAIApiKey(): string {
 // ============================================================================
 
 /**
- * Sets up tracking for TTS API requests and responses.
- * Call this at the start of your test to monitor all /v1/audio/speech calls.
+ * Sets up tracking for TTS API requests and responses across both
+ * /v1/audio/speech and OpenAI Realtime (/v1/realtime/client_secrets + WebSocket).
  */
 export function trackTTSRequests(page: Page): TTSTracker {
   const tracker: TTSTracker = {
     requests: [],
     responseStatuses: [],
   };
+  let lastRealtimeSession: { model: string; voice: string } = {
+    model: "",
+    voice: "",
+  };
 
   page.on("request", (req) => {
-    if (req.url().includes("/v1/audio/speech")) {
-      const postData = req.postData();
-      if (postData) {
-        try {
-          tracker.requests.push(JSON.parse(postData) as TTSRequest);
-        } catch {
-          // ignore parse errors
-        }
+    const url = req.url();
+    const postData = req.postData();
+    if (!postData) return;
+    if (url.includes("/v1/audio/speech")) {
+      try {
+        tracker.requests.push(JSON.parse(postData) as TTSRequest);
+      } catch {
+        // ignore parse errors
+      }
+    } else if (url.includes("/v1/realtime/client_secrets")) {
+      try {
+        const body = JSON.parse(postData) as {
+          session?: { model?: string; audio?: { output?: { voice?: string } } };
+        };
+        lastRealtimeSession = {
+          model: body.session?.model || "",
+          voice: body.session?.audio?.output?.voice || "",
+        };
+      } catch {
+        // ignore parse errors
       }
     }
   });
 
   page.on("response", (resp) => {
-    if (resp.url().includes("/v1/audio/speech")) {
+    const url = resp.url();
+    if (
+      url.includes("/v1/audio/speech") ||
+      url.includes("/v1/realtime/client_secrets")
+    ) {
       tracker.responseStatuses.push(resp.status());
     }
+  });
+
+  page.on("websocket", (ws) => {
+    if (!ws.url().includes("/v1/realtime")) return;
+    ws.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      try {
+        const frame = JSON.parse(payload) as {
+          type?: string;
+          item?: { content?: Array<{ text?: string }> };
+        };
+        if (frame.type === "conversation.item.create") {
+          const text = frame.item?.content?.[0]?.text || "";
+          tracker.requests.push({
+            input: text,
+            model: lastRealtimeSession.model,
+            voice: lastRealtimeSession.voice,
+          });
+        }
+      } catch {
+        // ignore non-JSON frames
+      }
+    });
   });
 
   return tracker;
