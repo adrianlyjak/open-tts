@@ -1,5 +1,7 @@
 export * from "./codemirror/TTSCodeMirrorCore";
 export * from "./codemirror/TTSLoadingExtension";
+export * from "./scroll/autoScroll";
+export * from "./scroll/observeUserScroll";
 export * from "./components/AudioVisualizer";
 export * from "./components/DownloadProgress";
 export * from "./components/IconButton";
