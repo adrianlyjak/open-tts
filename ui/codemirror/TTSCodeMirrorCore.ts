@@ -8,12 +8,19 @@ import {
   Decoration,
   DecorationSet,
   EditorView,
+  ViewPlugin,
   ViewUpdate,
 } from "@codemirror/view";
 import * as mobx from "mobx";
 import { AudioStore } from "open-tts";
 import { AudioTextChunk } from "open-tts";
 import { TextEdit } from "open-tts";
+import {
+  scrollRectIntoView,
+  VerticalRect,
+  ViewportBand,
+} from "../scroll/autoScroll";
+import { observeUserScroll } from "../scroll/observeUserScroll";
 
 // Unified bridge interface - common subset that both implementations need
 export interface TTSEditorBridge {
@@ -43,6 +50,56 @@ export interface TTSEditorBridge {
 export interface TTSAutoscrollRange {
   from: number;
   to: number;
+}
+
+export type ReadableBandProvider = (view: EditorView) => ViewportBand | null;
+
+function getEditorRangeRect(
+  view: EditorView,
+  from: number,
+  to: number,
+): VerticalRect {
+  const docLen = view.state.doc.length;
+  const clampedFrom = Math.max(0, Math.min(docLen, from));
+  const clampedEnd = Math.max(
+    clampedFrom,
+    Math.min(docLen, Math.max(from, to - 1)),
+  );
+  const startCoords = view.coordsAtPos(clampedFrom);
+  const endCoords = view.coordsAtPos(clampedEnd);
+  if (startCoords && endCoords) {
+    return {
+      top: Math.min(startCoords.top, endCoords.top),
+      bottom: Math.max(startCoords.bottom, endCoords.bottom),
+    };
+  }
+  const startBlock = view.lineBlockAt(clampedFrom);
+  const endBlock = view.lineBlockAt(clampedEnd);
+  return {
+    top: view.documentTop + startBlock.top,
+    bottom: view.documentTop + endBlock.bottom,
+  };
+}
+
+/**
+ * Smoothly scrolls a CodeMirror `EditorView` to keep `[from, to]` visible using
+ * midpoint centering once past halfway or offscreen, optionally inset to a
+ * host-provided readable band (e.g. minus mobile headers/navbars).
+ */
+export function scrollEditorRangeIntoView(
+  view: EditorView,
+  range: TTSAutoscrollRange,
+  getReadableBand?: ReadableBandProvider,
+): boolean {
+  const band = getReadableBand ? getReadableBand(view) : undefined;
+  if (band === null) {
+    return false;
+  }
+  return scrollRectIntoView(
+    view.scrollDOM,
+    getEditorRangeRect(view, range.from, range.to),
+    band,
+  );
 }
 
 // State Management
@@ -76,11 +133,7 @@ export function playerToCodeMirrorState(
 }
 
 /** Highlights the currently selected and playing text */
-function createTTSHighlightField(
-  autoscrollSetting: { autoScrollPlayerView: boolean },
-  player: AudioStore,
-  onAutoscroll?: (range: TTSAutoscrollRange) => void,
-) {
+function createTTSHighlightField() {
   return StateField.define<TTSCodeMirrorState>({
     create() {
       return {};
@@ -148,17 +201,6 @@ function createTTSHighlightField(
         }
         const newDecoration = b.finish();
 
-        if (
-          onAutoscroll &&
-          autoscrollSetting.autoScrollPlayerView &&
-          currentState.playerState?.isPlaying &&
-          currentState.playerState?.playingTrack &&
-          player.autoScrollEnabled
-        ) {
-          const { from, to } = currentTextPosition;
-          onAutoscroll({ from, to });
-        }
-
         return {
           playerState: currentState.playerState,
           decoration: newDecoration,
@@ -205,20 +247,107 @@ export function createTextChangeHandler(
         }, 0);
       });
     }
-
-    // Handle scroll events - disable autoscroll when user scrolls
-    if (update.viewportChanged && bridge.activeEditor === update.view) {
-      // Check if this viewport change happened shortly after our programmatic scroll
-      const lastProgrammaticScroll = player.getLastProgrammaticScroll();
-      const timeSinceProgrammatic = Date.now() - lastProgrammaticScroll;
-
-      // If it's been more than 100ms since our last programmatic scroll,
-      // this is likely a user scroll
-      if (timeSinceProgrammatic > 100) {
-        player.disableAutoScroll();
-      }
-    }
   });
+}
+
+function createAutoscrollPlugin(
+  player: AudioStore,
+  bridge: TTSEditorBridge,
+  autoscrollSetting: { autoScrollPlayerView: boolean },
+  onAutoscroll?: (range: TTSAutoscrollRange) => void,
+  getReadableBand?: ReadableBandProvider,
+) {
+  const measureKey = {};
+  return ViewPlugin.fromClass(
+    class {
+      private stopObservingUserScroll: () => void;
+      private destroyed = false;
+      private pendingSeq = 0;
+
+      constructor(view: EditorView) {
+        this.stopObservingUserScroll = observeUserScroll(
+          view.scrollDOM,
+          view.dom,
+          () => {
+            if (bridge.activeEditor === view && player.activeText?.isPlaying) {
+              this.pendingSeq++;
+              player.disableAutoScroll();
+            }
+          },
+        );
+      }
+
+      private canScroll(view: EditorView, seq: number): boolean {
+        return (
+          !this.destroyed &&
+          seq === this.pendingSeq &&
+          bridge.activeEditor === view &&
+          autoscrollSetting.autoScrollPlayerView &&
+          player.autoScrollEnabled &&
+          Boolean(player.activeText?.isPlaying)
+        );
+      }
+
+      update(update: ViewUpdate): void {
+        const effects = update.transactions.flatMap((tr) =>
+          tr.effects.filter((e) => e.is(setViewState)),
+        );
+        if (!effects.length) {
+          return;
+        }
+        // Invalidate any queued scroll/callback whenever player state changes
+        const seq = ++this.pendingSeq;
+        if (!this.canScroll(update.view, seq)) {
+          return;
+        }
+        const latest = effects[effects.length - 1].value;
+        const active = latest.playerState?.isPlaying
+          ? latest.playerState.playingTrack
+          : undefined;
+        if (!active) {
+          return;
+        }
+        const range = { from: active.start, to: active.end };
+        if (onAutoscroll) {
+          // Defer custom callbacks until after CodeMirror exits its update
+          // cycle so hosts can safely read layout (coordsAtPos) and scroll.
+          queueMicrotask(() => {
+            if (this.canScroll(update.view, seq)) {
+              onAutoscroll(range);
+            }
+          });
+          return;
+        }
+        update.view.requestMeasure({
+          key: measureKey,
+          read: (view) => {
+            if (!this.canScroll(view, seq)) {
+              return null;
+            }
+            const band = getReadableBand ? getReadableBand(view) : undefined;
+            if (band === null) {
+              return null;
+            }
+            return {
+              band,
+              rect: getEditorRangeRect(view, range.from, range.to),
+            };
+          },
+          write: (measured, view) => {
+            if (measured && this.canScroll(view, seq)) {
+              scrollRectIntoView(view.scrollDOM, measured.rect, measured.band);
+            }
+          },
+        });
+      }
+
+      destroy(): void {
+        this.destroyed = true;
+        this.pendingSeq++;
+        this.stopObservingUserScroll();
+      }
+    },
+  );
 }
 
 /** Synchronize player state with editor highlighting */
@@ -262,12 +391,9 @@ export function createTTSHighlightExtension(
   autoscrollSetting: { autoScrollPlayerView: boolean },
   customTheme?: Extension,
   onAutoscroll?: (range: TTSAutoscrollRange) => void,
+  getReadableBand?: ReadableBandProvider,
 ): Extension {
-  const ttsHighlightField = createTTSHighlightField(
-    autoscrollSetting,
-    player,
-    onAutoscroll,
-  );
+  const ttsHighlightField = createTTSHighlightField();
   const defaultTheme = EditorView.theme({
     ".tts-cm-playing-before, .tts-cm-playing-after": {
       backgroundColor: "rgba(128, 0, 128, 0.2)",
@@ -281,5 +407,12 @@ export function createTTSHighlightExtension(
     ttsHighlightField,
     customTheme || defaultTheme,
     createTextChangeHandler(player, bridge),
+    createAutoscrollPlugin(
+      player,
+      bridge,
+      autoscrollSetting,
+      onAutoscroll,
+      getReadableBand,
+    ),
   ];
 }
