@@ -208,4 +208,28 @@ describe("TTSPluginSettingsTab", () => {
     const playButton = screen.getByRole("button", { name: /play/i });
     expect(playButton.textContent).not.toContain("Loading...");
   });
+
+  it.each<[number, string]>([
+    [0, "0 B"],
+    [1023, "1023 B"],
+    [1024, "1 kB"],
+    [1536, "1.5 kB"],
+    [1048570, "1023.99 kB"],
+    [1048571, "1 MB"],
+    [1048575, "1 MB"],
+    [1073741000, "1 GB"],
+    [1073741823, "1 GB"],
+    [1099511627775, "1 TB"],
+    [1099511627776, "1 TB"],
+    [10995116277760, "10 TB"],
+  ])("formats %i bytes of cache usage as %s", async (size, label) => {
+    vi.spyOn(stores.audioStore, "getStorageSize").mockResolvedValue(size);
+    render(
+      <TTSSettingsTabComponent
+        store={stores.settingsStore}
+        player={stores.audioStore}
+      />,
+    );
+    expect(await screen.findByText(label)).toBeDefined();
+  });
 });
