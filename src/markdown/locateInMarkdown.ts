@@ -7,42 +7,38 @@ const LINE_MARKERS =
 /** Lines that start a new block and cannot continue the paragraph above. */
 const NEW_BLOCK = /^[\s>]*(?:$|[-*+]\s|\d+[.)]\s|#|\|)/;
 
+function normalizeCodePoint(ch: string): string {
+  // Normalize code-point-by-code-point (mapping Greek final sigma to medial
+  // sigma and stripping combining marks) so both sides always emit identical
+  // UTF-16 lengths and stay synchronized with source offsets.
+  return ch
+    .toLowerCase()
+    .replace(/ς/g, "σ")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+}
+
 /** Lowercased letters and digits only, so formatting punctuation never blocks matching. */
 export function normalizeMatchText(text: string): string {
-  return text.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  let out = "";
+  for (const ch of text) {
+    out += normalizeCodePoint(ch);
+  }
+  return out;
 }
 
 function visibleTextPreservingNewlines(source: string): string {
   const parts: string[] = [];
   for (const token of tokenizeMarkdown(source)) {
-    if (token.kind === "text" || token.kind === "escape") {
+    if (token.kind === "code-block") {
+      // Preserve opening/closing fence newlines using body offsets from the tokenizer
+      const bodyStart = token.visibleFrom ?? token.from;
+      const bodyEnd = bodyStart + token.visibleText.length;
+      const prefix = source.slice(token.from, bodyStart).replace(/[^\n]/g, "");
+      const suffix = source.slice(bodyEnd, token.to).replace(/[^\n]/g, "");
+      parts.push(prefix, token.visibleText, suffix);
+    } else if (token.visibleText) {
       parts.push(token.visibleText);
-    } else if (
-      token.kind === "inline-code" ||
-      token.kind === "wikilink" ||
-      token.kind === "link"
-    ) {
-      parts.push(token.visibleText);
-    } else if (token.kind === "code-block") {
-      // Preserve fence line newlines so source line indexes stay aligned
-      const raw = source.slice(token.from, token.to);
-      const firstNl = raw.indexOf("\n");
-      if (firstNl === -1) {
-        parts.push("");
-      } else {
-        const lastNl = raw.lastIndexOf("\n");
-        const closingLine = lastNl > firstNl ? raw.slice(lastNl + 1) : "";
-        const hasClosingFence = /^[ \t>]*(`{3,}|~{3,})[ \t]*\r?$/.test(
-          closingLine,
-        );
-        parts.push(
-          "\n" +
-            token.visibleText +
-            (hasClosingFence && lastNl > firstNl ? "\n" : ""),
-        );
-      }
     } else {
-      // Unrendered token: keep only its newlines so line numbers remain 1:1 with source
       parts.push(source.slice(token.from, token.to).replace(/[^\n]/g, ""));
     }
   }
@@ -132,13 +128,20 @@ function appendMappedText(
   sourceEnd: number,
   perChar: boolean,
 ): void {
-  for (let i = 0; i < visible.length; i++) {
-    const ch = visible[i];
-    if (/[\p{L}\p{N}]/u.test(ch)) {
-      chars.push(ch.toLowerCase());
-      starts.push(perChar ? sourceStart + i : sourceStart);
-      ends.push(perChar ? sourceStart + i + 1 : sourceEnd);
+  let i = 0;
+  while (i < visible.length) {
+    const cp = visible.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const unitLen = ch.length;
+    const norm = normalizeCodePoint(ch);
+    const from = perChar ? sourceStart + i : sourceStart;
+    const to = perChar ? sourceStart + i + unitLen : sourceEnd;
+    for (let k = 0; k < norm.length; k++) {
+      chars.push(norm[k]);
+      starts.push(from);
+      ends.push(to);
     }
+    i += unitLen;
   }
 }
 
@@ -199,30 +202,16 @@ export function locateRenderedText(
     }
     if (token.kind === "text") {
       appendTextToken(chars, starts, ends, token);
-    } else if (token.kind === "escape") {
+    } else if (token.visibleText) {
+      const perChar = token.visibleFrom !== undefined;
       appendMappedText(
         chars,
         starts,
         ends,
         token.visibleText,
-        token.from,
+        token.visibleFrom ?? token.from,
         token.to,
-        false,
-      );
-    } else if (
-      token.kind === "inline-code" ||
-      token.kind === "wikilink" ||
-      token.kind === "link" ||
-      token.kind === "code-block"
-    ) {
-      appendMappedText(
-        chars,
-        starts,
-        ends,
-        token.visibleText,
-        token.from,
-        token.to,
-        false,
+        perChar,
       );
     }
   }

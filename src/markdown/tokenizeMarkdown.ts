@@ -20,6 +20,11 @@ export interface MarkdownToken {
   to: number;
   /** Text displayed to a reader for this token, or "" when unrendered. */
   visibleText: string;
+  /**
+   * Exact start offset in `source` where `visibleText` appears verbatim
+   * (1:1 character offsets). Omitted when `visibleText` is empty or rewritten.
+   */
+  visibleFrom?: number;
   /** Raw link target inside `![[target]]` for `embed` tokens. */
   target?: string;
 }
@@ -56,7 +61,7 @@ function matchFrontmatter(text: string): number {
 function matchFencedCode(
   text: string,
   lineStart: number,
-): { to: number; visibleText: string } | null {
+): { to: number; visibleText: string; visibleFrom: number } | null {
   const firstEnd = lineEndOf(text, lineStart);
   const firstLine = text.slice(lineStart, firstEnd).replace(/\r$/, "");
   const open = firstLine.match(
@@ -73,30 +78,37 @@ function matchFencedCode(
     return null;
   }
 
-  const bodyLines: string[] = [];
-  let pos = firstEnd < text.length ? firstEnd + 1 : text.length;
+  const bodyFrom = firstEnd < text.length ? firstEnd + 1 : text.length;
+  let pos = bodyFrom;
   while (pos < text.length) {
     const end = lineEndOf(text, pos);
-    const rawLine = text.slice(pos, end);
-    const line = rawLine.replace(/\r$/, "");
+    const line = text.slice(pos, end).replace(/\r$/, "");
     const closeMatch = line.match(/^[ \t>]*(`{3,}|~{3,})[ \t]*$/);
     if (
       closeMatch &&
       closeMatch[1][0] === fenceChar &&
       closeMatch[1].length >= fence.length
     ) {
-      return { to: end, visibleText: bodyLines.join("\n") };
+      const bodyTo = pos > bodyFrom ? pos - 1 : bodyFrom;
+      return {
+        to: end,
+        visibleText: text.slice(bodyFrom, bodyTo),
+        visibleFrom: bodyFrom,
+      };
     }
-    bodyLines.push(line);
     pos = end < text.length ? end + 1 : text.length;
   }
-  return { to: text.length, visibleText: bodyLines.join("\n") };
+  return {
+    to: text.length,
+    visibleText: text.slice(bodyFrom),
+    visibleFrom: bodyFrom,
+  };
 }
 
 function matchInlineCode(
   text: string,
   from: number,
-): { to: number; visibleText: string } | null {
+): { to: number; visibleText: string; visibleFrom: number } | null {
   let tickEnd = from;
   while (tickEnd < text.length && text[tickEnd] === "`") {
     tickEnd++;
@@ -130,7 +142,7 @@ function matchInlineCode(
       if (runEnd - pos === ticks) {
         const inner = text.slice(tickEnd, pos);
         if (inner.length > 0) {
-          return { to: runEnd, visibleText: inner };
+          return { to: runEnd, visibleText: inner, visibleFrom: tickEnd };
         }
         return null;
       }
@@ -148,6 +160,11 @@ function matchMath(text: string, from: number): number {
     return close === -1 ? -1 : close + 2;
   }
   const endOfLine = lineEndOf(text, from);
+  const first = text[from + 1];
+  // Pandoc/Obsidian inline math: opening `$` cannot be followed by whitespace
+  if (!first || first === " " || first === "\t" || first === "\r") {
+    return -1;
+  }
   let pos = from + 1;
   while (pos < endOfLine) {
     if (text[pos] === "\\" && pos + 1 < endOfLine) {
@@ -155,11 +172,10 @@ function matchMath(text: string, from: number): number {
       continue;
     }
     if (text[pos] === "$") {
-      const inner = text.slice(from + 1, pos);
-      if (
-        inner.length > 0 &&
-        (/[\\{}^_]/.test(inner) || !/^\d/.test(inner.trim()))
-      ) {
+      const prev = text[pos - 1];
+      const next = text[pos + 1] ?? "";
+      // Closing `$` cannot be preceded by whitespace or followed by a digit (currency)
+      if (prev !== " " && prev !== "\t" && !/\d/.test(next)) {
         return pos + 1;
       }
       return -1;
@@ -182,7 +198,41 @@ function matchParenTarget(text: string, openParen: number): number {
       pos += 2;
       continue;
     }
-    if (ch === " " || ch === "\t" || ch === "\r") {
+    if (ch === " " || ch === "\t") {
+      // Optional Markdown link title after whitespace ("title", 'title', or (title))
+      if (depth !== 1) {
+        return -1;
+      }
+      while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
+        pos++;
+      }
+      if (text[pos] === ")") {
+        return pos + 1;
+      }
+      const quote = text[pos];
+      const closeQuote =
+        quote === '"' || quote === "'" ? quote : quote === "(" ? ")" : null;
+      if (!closeQuote) {
+        return -1;
+      }
+      pos++;
+      while (pos < endOfLine) {
+        if (text[pos] === "\\" && pos + 1 < endOfLine) {
+          pos += 2;
+          continue;
+        }
+        if (text[pos] === closeQuote) {
+          pos++;
+          while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
+            pos++;
+          }
+          return text[pos] === ")" ? pos + 1 : -1;
+        }
+        pos++;
+      }
+      return -1;
+    }
+    if (ch === "\r") {
       return -1;
     }
     if (ch === "(") {
@@ -259,15 +309,25 @@ function matchBlockId(text: string, from: number): number {
   return -1;
 }
 
-function wikilinkVisibleText(inner: string): string {
+function wikilinkVisible(
+  inner: string,
+  innerFrom: number,
+): { visibleText: string; visibleFrom?: number } {
   const pipe = inner.indexOf("|");
   if (pipe !== -1) {
-    return inner.slice(pipe + 1);
+    return {
+      visibleText: inner.slice(pipe + 1),
+      visibleFrom: innerFrom + pipe + 1,
+    };
   }
-  return inner
+  const visibleText = inner
     .replace(/#\^.*$/, "")
     .replace(/^#/, "")
     .replace("#", ", ");
+  return {
+    visibleText,
+    visibleFrom: visibleText === inner ? innerFrom : undefined,
+  };
 }
 
 /**
@@ -287,6 +347,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
         from: textStart,
         to: until,
         visibleText: text.slice(textStart, until),
+        visibleFrom: textStart,
       });
     }
   };
@@ -319,6 +380,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
           from: i,
           to: fence.to,
           visibleText: fence.visibleText,
+          visibleFrom: fence.visibleFrom,
         });
         i = fence.to;
         continue;
@@ -339,6 +401,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
         from: i,
         to: i + 2,
         visibleText: text[i + 1],
+        visibleFrom: i + 1,
       });
       i += 2;
       continue;
@@ -373,6 +436,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
           from: i,
           to: span.to,
           visibleText: span.visibleText,
+          visibleFrom: span.visibleFrom,
         });
         i = span.to;
         continue;
@@ -437,7 +501,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
             kind: "wikilink",
             from: i,
             to: close + 2,
-            visibleText: wikilinkVisibleText(inner),
+            ...wikilinkVisible(inner, i + 2),
           });
           i = close + 2;
           continue;
@@ -452,6 +516,7 @@ export function tokenizeMarkdown(text: string): MarkdownToken[] {
               from: i,
               to: parenEnd,
               visibleText: text.slice(i + 1, labelEnd),
+              visibleFrom: i + 1,
             });
             i = parenEnd;
             continue;

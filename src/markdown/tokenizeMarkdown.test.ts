@@ -110,15 +110,15 @@ describe("tokenizeMarkdown", () => {
     expect(tokens.map((t) => t.kind)).toEqual(["text", "comment"]);
   });
 
-  it("distinguishes LaTeX math from currency amounts", () => {
+  it("distinguishes LaTeX math from currency amounts including numeric expressions", () => {
     const src =
-      "Costs $5 or $10, while $x^2 + 1$ and $$\\sum_i x_i$$ are math.";
+      "Costs $5 or $10, while $2+2$ and $x^2 + 1$ and $$\\sum_i x_i$$ are math.";
     const tokens = assertPartition(src);
     expect(
       tokens
         .filter((t) => t.kind === "math")
         .map((t) => src.slice(t.from, t.to)),
-    ).toEqual(["$x^2 + 1$", "$$\\sum_i x_i$$"]);
+    ).toEqual(["$2+2$", "$x^2 + 1$", "$$\\sum_i x_i$$"]);
   });
 
   it("respects backslash escapes before embeds and comments", () => {
@@ -129,9 +129,9 @@ describe("tokenizeMarkdown", () => {
     expect(tokens.filter((t) => t.kind === "escape")).toHaveLength(2);
   });
 
-  it("tokenizes embeds, images, wikilinks, markdown links with nested parens, and block ids", () => {
+  it("tokenizes embeds, images, wikilinks, titled markdown links with nested parens, and block ids", () => {
     const src =
-      "See ![[Child#Details]], ![pic](a.png), [[Note|Alias]], [[Guide#Intro]], [[Guide#^blk]], [wiki](https://en.wikipedia.org/wiki/A_(B)). ^key-1\nNext";
+      'See ![[Child#Details]], ![pic](a.png "alt"), [[Note|Alias]], [[Guide#Intro]], [[Guide#^blk]], [wiki](https://en.wikipedia.org/wiki/A_(B)), [docs](https://private.example "title"). ^key-1\nNext';
     const tokens = assertPartition(src);
     expect(
       tokens
@@ -144,6 +144,7 @@ describe("tokenizeMarkdown", () => {
       ["wikilink", "Guide, Intro", undefined],
       ["wikilink", "Guide", undefined],
       ["link", "wiki", undefined],
+      ["link", "docs", undefined],
       ["block-id", "", undefined],
     ]);
   });
