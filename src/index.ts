@@ -1,3 +1,5 @@
+export * from "./markdown/locateInMarkdown";
+export * from "./markdown/tokenizeMarkdown";
 export * from "./marketing";
 export * from "./models/azure";
 export * from "./models/elevenlabs";
