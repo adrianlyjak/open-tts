@@ -96,11 +96,22 @@ describe("locateRenderedText", () => {
       to: inline.length,
     });
 
-    const unicode = "İstanbul next ΟΔΟΣ";
+    const unicode = "İstanbul next ΟΔΟΣ नमस्ते कला और काला";
     const nextRange = locateRenderedText(unicode, "next");
     expect(unicode.slice(nextRange!.from, nextRange!.to)).toBe("next");
     const greekRange = locateRenderedText(unicode, "οδος");
     expect(unicode.slice(greekRange!.from, greekRange!.to)).toBe("ΟΔΟΣ");
+    const hindiRange = locateRenderedText(unicode, "नमस्ते");
+    expect(unicode.slice(hindiRange!.from, hindiRange!.to)).toBe("नमस्ते");
+    const vowelRange = locateRenderedText(unicode, "काला");
+    expect(unicode.slice(vowelRange!.from, vowelRange!.to)).toBe("काला");
+
+    const angled = '[notes](<Project Notes.md> "title") Project';
+    const angledRange = locateRenderedText(angled, "Project");
+    expect(angledRange).toEqual({
+      from: angled.lastIndexOf("Project"),
+      to: angled.length,
+    });
   });
 
   it("supports occurrence index and fromOffset", () => {

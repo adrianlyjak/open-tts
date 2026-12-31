@@ -8,13 +8,16 @@ const LINE_MARKERS =
 const NEW_BLOCK = /^[\s>]*(?:$|[-*+]\s|\d+[.)]\s|#|\|)/;
 
 function normalizeCodePoint(ch: string): string {
-  // Normalize code-point-by-code-point (mapping Greek final sigma to medial
-  // sigma and stripping combining marks) so both sides always emit identical
-  // UTF-16 lengths and stay synchronized with source offsets.
+  // Normalize code-point-by-code-point while preserving combining marks (\p{M})
+  // for Indic and accented scripts, collapsing Greek final sigma and Turkish İ
+  // dot-above so rendered and source text match consistently.
+  if (ch === "İ") {
+    return "i";
+  }
   return ch
     .toLowerCase()
     .replace(/ς/g, "σ")
-    .replace(/[^\p{L}\p{N}]/gu, "");
+    .replace(/[^\p{L}\p{N}\p{M}]/gu, "");
 }
 
 /** Lowercased letters and digits only, so formatting punctuation never blocks matching. */

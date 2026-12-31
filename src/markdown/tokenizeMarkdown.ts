@@ -185,13 +185,71 @@ function matchMath(text: string, from: number): number {
   return -1;
 }
 
+function matchOptionalLinkTitleAndClose(
+  text: string,
+  pos: number,
+  endOfLine: number,
+): number {
+  while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
+    pos++;
+  }
+  if (text[pos] === ")") {
+    return pos + 1;
+  }
+  const quote = text[pos];
+  const closeQuote =
+    quote === '"' || quote === "'" ? quote : quote === "(" ? ")" : null;
+  if (!closeQuote) {
+    return -1;
+  }
+  pos++;
+  while (pos < endOfLine) {
+    if (text[pos] === "\\" && pos + 1 < endOfLine) {
+      pos += 2;
+      continue;
+    }
+    if (text[pos] === closeQuote) {
+      pos++;
+      while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
+        pos++;
+      }
+      return text[pos] === ")" ? pos + 1 : -1;
+    }
+    pos++;
+  }
+  return -1;
+}
+
 function matchParenTarget(text: string, openParen: number): number {
   if (text[openParen] !== "(") {
     return -1;
   }
   const endOfLine = lineEndOf(text, openParen);
-  let depth = 1;
   let pos = openParen + 1;
+  while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
+    pos++;
+  }
+  // Angle-bracketed Markdown destination allowing spaces: (<Project Notes.md>)
+  if (text[pos] === "<") {
+    pos++;
+    while (pos < endOfLine) {
+      const ch = text[pos];
+      if (ch === "\\" && pos + 1 < endOfLine) {
+        pos += 2;
+        continue;
+      }
+      if (ch === "<" || ch === "\r") {
+        return -1;
+      }
+      if (ch === ">") {
+        return matchOptionalLinkTitleAndClose(text, pos + 1, endOfLine);
+      }
+      pos++;
+    }
+    return -1;
+  }
+
+  let depth = 1;
   while (pos < endOfLine) {
     const ch = text[pos];
     if (ch === "\\" && pos + 1 < endOfLine) {
@@ -199,38 +257,9 @@ function matchParenTarget(text: string, openParen: number): number {
       continue;
     }
     if (ch === " " || ch === "\t") {
-      // Optional Markdown link title after whitespace ("title", 'title', or (title))
-      if (depth !== 1) {
-        return -1;
-      }
-      while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
-        pos++;
-      }
-      if (text[pos] === ")") {
-        return pos + 1;
-      }
-      const quote = text[pos];
-      const closeQuote =
-        quote === '"' || quote === "'" ? quote : quote === "(" ? ")" : null;
-      if (!closeQuote) {
-        return -1;
-      }
-      pos++;
-      while (pos < endOfLine) {
-        if (text[pos] === "\\" && pos + 1 < endOfLine) {
-          pos += 2;
-          continue;
-        }
-        if (text[pos] === closeQuote) {
-          pos++;
-          while (pos < endOfLine && (text[pos] === " " || text[pos] === "\t")) {
-            pos++;
-          }
-          return text[pos] === ")" ? pos + 1 : -1;
-        }
-        pos++;
-      }
-      return -1;
+      return depth === 1
+        ? matchOptionalLinkTitleAndClose(text, pos, endOfLine)
+        : -1;
     }
     if (ch === "\r") {
       return -1;
