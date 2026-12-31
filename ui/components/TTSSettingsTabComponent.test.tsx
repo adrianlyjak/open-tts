@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { runInAction } from "mobx";
 import React from "react";
 import { TTSSettingsTabComponent } from "./TTSSettingsTabComponent";
@@ -68,6 +68,19 @@ describe("TTSPluginSettingsTab", () => {
       // Just verify the component rendered without crashing for this provider
       expect(screen.getByText("Model Provider")).toBeDefined();
     }
+  });
+
+  it("saves the choice to skip comments", () => {
+    render(
+      <TTSSettingsTabComponent
+        store={stores.settingsStore}
+        player={stores.audioStore}
+      />,
+    );
+    fireEvent.change(screen.getByDisplayValue("Read aloud"), {
+      target: { value: "skip" },
+    });
+    expect(stores.settingsStore.settings.commentHandling).toBe("skip");
   });
 
   it("shows retiring Gemini 2.5 models before cutoff and auto-switches while dropping retired options on/after cutoff", async () => {

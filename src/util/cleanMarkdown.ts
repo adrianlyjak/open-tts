@@ -97,6 +97,12 @@ export default function cleanMarkup(md: string) {
   return output;
 }
 
+/** Cleans a piece of an obsidian %% comment %% */
+export function cleanComment(md: string, announce: boolean): string {
+  const text = cleanMarkup(md.replace(/^%%|%%$/g, "")).trim();
+  return text && announce ? `comment: ${text}` : text;
+}
+
 /**
  * Removes frontmatter blocks from markdown documents.
  * Handles YAML frontmatter (---) at the beginning of a document.

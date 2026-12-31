@@ -1,6 +1,6 @@
 import { observer } from "mobx-react-lite";
 import * as React from "react";
-import { AudioStore } from "open-tts";
+import { AudioStore, CommentHandling } from "open-tts";
 import {
   AudioExportDestination,
   ModelProvider,
@@ -99,6 +99,7 @@ export const TTSSettingsTabComponent: React.FC<{
 
       <SettingSection title="Audio">
         <AudioOptions store={store} />
+        <CommentOptions store={store} />
       </SettingSection>
     </>
   );
@@ -127,6 +128,36 @@ const AudioOptions: React.FC<{
         >
           <option value="sentence">Sentence</option>
           <option value="paragraph">Paragraph</option>
+        </select>
+      </div>
+    </div>
+  );
+});
+
+const CommentOptions: React.FC<{
+  store: TTSPluginSettingsStore;
+}> = observer(({ store }) => {
+  return (
+    <div className="setting-item">
+      <div className="setting-item-info">
+        <div className="setting-item-name">Comments</div>
+        <div className="setting-item-description">
+          Read %% comments %% aloud with a &quot;comment:&quot; prefix, or skip
+          them as reading view does.
+        </div>
+      </div>
+      <div className="setting-item-control">
+        <select
+          className="dropdown"
+          value={store.settings.commentHandling}
+          onChange={(e) => {
+            void store.updateSettings({
+              commentHandling: e.target.value as CommentHandling,
+            });
+          }}
+        >
+          <option value="read">Read aloud</option>
+          <option value="skip">Skip</option>
         </select>
       </div>
     </div>

@@ -1,10 +1,12 @@
-import cleanMarkup from "../util/cleanMarkdown";
+import cleanMarkup, { cleanComment } from "../util/cleanMarkdown";
 import { CancellablePromise } from "./CancellablePromise";
 import { TTSErrorInfo } from "../models/tts-model";
 import { AudioData } from "../models/tts-model";
 import * as mobx from "mobx";
 import { action, observable } from "mobx";
 import { DecodedAudioData } from "./AudioSink";
+
+export type CommentPart = "start" | "rest";
 
 /** data to run TTS on */
 export interface AudioTextOptions {
@@ -56,9 +58,18 @@ export class AudioTextChunk {
   /** Monotonic timeline end (seconds) within the owning epoch */
   timelineEndSeconds?: number;
 
-  constructor(opts: { rawText: string; start: number; end: number }) {
+  /** Set for text in an obsidian %% comment %%, whose start is announced */
+  readonly comment?: CommentPart;
+
+  constructor(opts: {
+    rawText: string;
+    start: number;
+    end: number;
+    comment?: CommentPart;
+  }) {
+    this.comment = opts.comment;
     this.rawText = opts.rawText;
-    this.text = cleanMarkup(this.rawText);
+    this.text = this.clean(this.rawText);
     this.start = opts.start;
     this.end = opts.end;
     this.duration = undefined;
@@ -105,12 +116,19 @@ export class AudioTextChunk {
     this.invalidateTimeline();
   }
 
+  /** Turns this chunk's markdown into speakable text */
+  clean(rawText: string): string {
+    return this.comment
+      ? cleanComment(rawText, this.comment === "start")
+      : cleanMarkup(rawText);
+  }
+
   updateText(rawText: string) {
     if (this.rawText === rawText) {
       return;
     }
     this.rawText = rawText;
-    this.text = cleanMarkup(this.rawText);
+    this.text = this.clean(this.rawText);
     this.reset();
   }
 
