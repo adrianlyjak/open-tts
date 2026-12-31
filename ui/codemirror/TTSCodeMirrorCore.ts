@@ -262,7 +262,7 @@ function createAutoscrollPlugin(
     class {
       private stopObservingUserScroll: () => void;
       private destroyed = false;
-      private pendingCallbackSeq = 0;
+      private pendingSeq = 0;
 
       constructor(view: EditorView) {
         this.stopObservingUserScroll = observeUserScroll(
@@ -270,24 +270,34 @@ function createAutoscrollPlugin(
           view.dom,
           () => {
             if (bridge.activeEditor === view && player.activeText?.isPlaying) {
+              this.pendingSeq++;
               player.disableAutoScroll();
             }
           },
         );
       }
 
+      private canScroll(view: EditorView, seq: number): boolean {
+        return (
+          !this.destroyed &&
+          seq === this.pendingSeq &&
+          bridge.activeEditor === view &&
+          autoscrollSetting.autoScrollPlayerView &&
+          player.autoScrollEnabled &&
+          Boolean(player.activeText?.isPlaying)
+        );
+      }
+
       update(update: ViewUpdate): void {
-        if (
-          !autoscrollSetting.autoScrollPlayerView ||
-          !player.autoScrollEnabled ||
-          bridge.activeEditor !== update.view
-        ) {
-          return;
-        }
         const effects = update.transactions.flatMap((tr) =>
           tr.effects.filter((e) => e.is(setViewState)),
         );
         if (!effects.length) {
+          return;
+        }
+        // Invalidate any queued scroll/callback whenever player state changes
+        const seq = ++this.pendingSeq;
+        if (!this.canScroll(update.view, seq)) {
           return;
         }
         const latest = effects[effects.length - 1].value;
@@ -301,13 +311,8 @@ function createAutoscrollPlugin(
         if (onAutoscroll) {
           // Defer custom callbacks until after CodeMirror exits its update
           // cycle so hosts can safely read layout (coordsAtPos) and scroll.
-          const seq = ++this.pendingCallbackSeq;
           queueMicrotask(() => {
-            if (
-              !this.destroyed &&
-              seq === this.pendingCallbackSeq &&
-              bridge.activeEditor === update.view
-            ) {
+            if (this.canScroll(update.view, seq)) {
               onAutoscroll(range);
             }
           });
@@ -316,6 +321,9 @@ function createAutoscrollPlugin(
         update.view.requestMeasure({
           key: measureKey,
           read: (view) => {
+            if (!this.canScroll(view, seq)) {
+              return null;
+            }
             const band = getReadableBand ? getReadableBand(view) : undefined;
             if (band === null) {
               return null;
@@ -326,7 +334,7 @@ function createAutoscrollPlugin(
             };
           },
           write: (measured, view) => {
-            if (measured) {
+            if (measured && this.canScroll(view, seq)) {
               scrollRectIntoView(view.scrollDOM, measured.rect, measured.band);
             }
           },
@@ -335,6 +343,7 @@ function createAutoscrollPlugin(
 
       destroy(): void {
         this.destroyed = true;
+        this.pendingSeq++;
         this.stopObservingUserScroll();
       }
     },

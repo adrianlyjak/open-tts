@@ -30,11 +30,11 @@ describe("observeUserScroll", () => {
   it("fires on vertical wheel and single-finger vertical touchmove, ignoring zoom and horizontal gestures", () => {
     const { scrollEl, onUserScroll, dispose } = setup();
     scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: 60 }));
-    // Ignored: pinch-zoom and pure horizontal wheel
+    // Ignored: pinch-zoom and horizontally dominant wheel
     scrollEl.dispatchEvent(
       new WheelEvent("wheel", { deltaY: 60, ctrlKey: true }),
     );
-    scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaX: 60, deltaY: 0 }));
+    scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaX: 80, deltaY: 2 }));
     expect(onUserScroll).toHaveBeenCalledTimes(1);
 
     const makeTouch = (
@@ -45,12 +45,15 @@ describe("observeUserScroll", () => {
       Object.defineProperty(ev, "touches", { value: touches });
       return ev;
     };
-    // Ignored: multi-touch pinch
+    // Ignored: multi-touch pinch and trailing single-finger move after pinch release
     scrollEl.dispatchEvent(
       makeTouch("touchmove", [
         { clientX: 0, clientY: 0 },
         { clientX: 50, clientY: 50 },
       ]),
+    );
+    scrollEl.dispatchEvent(
+      makeTouch("touchmove", [{ clientX: 0, clientY: 60 }]),
     );
     // Ignored: horizontal swipe
     scrollEl.dispatchEvent(

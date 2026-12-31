@@ -258,6 +258,17 @@ describe("scrollRectIntoView and CodeMirror wiring", () => {
     await vi.waitFor(() => {
       expect(onAutoscroll).toHaveBeenCalledWith({ from: 0, to: 12 });
     });
+
+    // Clearing playback before microtask fires cancels the pending callback
+    onAutoscroll.mockClear();
+    view.dispatch({
+      effects: setViewState.of({
+        playerState: { isPlaying: true, playingTrack: chunk, tracks: [chunk] },
+      }),
+    });
+    view.dispatch({ effects: setViewState.of({}) });
+    await Promise.resolve();
+    expect(onAutoscroll).not.toHaveBeenCalled();
     view.destroy();
   });
 });

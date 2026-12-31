@@ -26,7 +26,7 @@ export function observeUserScroll(
   let touchStart: { x: number; y: number } | null = null;
 
   const onWheel = (event: WheelEvent): void => {
-    if (event.ctrlKey || (event.deltaY === 0 && event.deltaX !== 0)) {
+    if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
       return;
     }
     onUserScroll();
@@ -44,16 +44,14 @@ export function observeUserScroll(
   };
 
   const onTouchMove = (event: TouchEvent): void => {
-    if (event.touches.length !== 1) {
+    if (event.touches.length !== 1 || !touchStart) {
       touchStart = null;
       return;
     }
-    if (touchStart) {
-      const dx = Math.abs(event.touches[0].clientX - touchStart.x);
-      const dy = Math.abs(event.touches[0].clientY - touchStart.y);
-      if (dx > dy) {
-        return;
-      }
+    const dx = Math.abs(event.touches[0].clientX - touchStart.x);
+    const dy = Math.abs(event.touches[0].clientY - touchStart.y);
+    if (dy <= dx) {
+      return;
     }
     onUserScroll();
   };
