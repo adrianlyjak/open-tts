@@ -223,6 +223,57 @@ describe("OpenAI Realtime TTS", () => {
     },
   );
 
+  it.each([
+    ["all-zero PCM", [0, 0, 0, 0]],
+    // Simulates faint Realtime room-tone noise (~-55 dBFS peak, ~-73 dBFS RMS)
+    ["faint room-tone PCM", [60, -58, 12, -10, 4, -3, 0, 0]],
+  ])(
+    "rejects %s with a retryable error when text has speakable words",
+    async (_label, samples) => {
+      const delta = Buffer.from(
+        new Uint8Array(new Int16Array(samples).buffer),
+      ).toString("base64");
+      const result = speak();
+      const socket = await waitForSocket();
+      const done = result.catch((e) => e);
+      socket.receive({ type: "session.created" });
+      socket.receive({ type: "response.output_audio.delta", delta });
+      socket.receive({
+        type: "response.done",
+        response: { status: "completed" },
+      });
+      const err = await done;
+      expect(err).toMatchObject({
+        name: "TTSErrorInfo",
+        status: "OpenAI Realtime returned silent audio",
+        isRetryable: true,
+      });
+      expect(socket.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("allows silent PCM when the input contains only punctuation", async () => {
+    const result = openAITextToSpeech.call(
+      "...",
+      openAITextToSpeech.convertToOptions(settings),
+      settings,
+    );
+    const socket = await waitForSocket();
+    socket.receive({ type: "session.created" });
+    socket.receive({
+      type: "response.output_audio.delta",
+      delta: Buffer.from(
+        new Uint8Array(new Int16Array([0, 0]).buffer),
+      ).toString("base64"),
+    });
+    socket.receive({
+      type: "response.done",
+      response: { status: "completed" },
+    });
+    const audio = await result;
+    expect(audio.data.byteLength).toBe(4);
+  });
+
   it("closes the socket when playback is cancelled", async () => {
     const controller = new AbortController();
     const result = speak(controller.signal);
