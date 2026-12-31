@@ -36,7 +36,6 @@ const SILENT_PCM_RMS = 104; // ~-50 dBFS on 16-bit PCM
 
 function isSilentPcm(buffer: ArrayBuffer): boolean {
   const samples = new Int16Array(buffer);
-  if (samples.length === 0) return true;
   let peak = 0;
   let sumSq = 0;
   for (let i = 0; i < samples.length; i++) {
