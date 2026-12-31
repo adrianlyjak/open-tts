@@ -135,12 +135,13 @@ describe("scrollRectIntoView and CodeMirror wiring", () => {
     view.destroy();
   });
 
-  it("disables autoscroll on real user wheel input in createTTSHighlightExtension without reacting to programmatic scroll", () => {
+  it("scrolls via requestMeasure, defers custom onAutoscroll, and disables autoscroll only on active-playback user wheel", async () => {
     const parent = document.createElement("div");
     document.body.appendChild(parent);
     const disableAutoScroll = vi.fn();
     const player = {
       autoScrollEnabled: true,
+      activeText: { isPlaying: false },
       disableAutoScroll,
     } as unknown as AudioStore;
     const bridge = {
@@ -151,9 +152,88 @@ describe("scrollRectIntoView and CodeMirror wiring", () => {
       state: EditorState.create({
         doc: "Hello world.",
         extensions: [
-          createTTSHighlightExtension(player, bridge, {
-            autoScrollPlayerView: true,
-          }),
+          createTTSHighlightExtension(
+            player,
+            bridge,
+            { autoScrollPlayerView: true },
+            undefined,
+            undefined,
+            () => ({ top: 100, bottom: 700 }),
+          ),
+        ],
+      }),
+      parent,
+    });
+    bridge.activeEditor = view;
+    Object.defineProperty(view.scrollDOM, "scrollHeight", { value: 3000 });
+    Object.defineProperty(view.scrollDOM, "clientHeight", { value: 600 });
+    view.scrollDOM.scrollTop = 500;
+    const scrollTo = vi.fn();
+    view.scrollDOM.scrollTo = scrollTo;
+    view.coordsAtPos = () => ({ top: 430, bottom: 490, left: 0, right: 100 });
+
+    // Scrolling before playback starts does not disable autoscroll
+    view.scrollDOM.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
+    expect(disableAutoScroll).not.toHaveBeenCalled();
+
+    player.activeText = { isPlaying: true } as AudioStore["activeText"];
+    const chunk = new AudioTextChunk({
+      rawText: "Hello world.",
+      start: 0,
+      end: 12,
+    });
+    view.dispatch({
+      effects: setViewState.of({
+        playerState: {
+          isPlaying: true,
+          playingTrack: chunk,
+          tracks: [chunk],
+        },
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(scrollTo).toHaveBeenCalledWith({ top: 560, behavior: "smooth" });
+    });
+
+    // Programmatic scroll events alone must not disable autoscroll
+    view.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(disableAutoScroll).not.toHaveBeenCalled();
+
+    // Real user wheel input during active playback disables autoscroll
+    view.scrollDOM.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
+    expect(disableAutoScroll).toHaveBeenCalledTimes(1);
+
+    view.destroy();
+  });
+
+  it("defers custom onAutoscroll outside CodeMirror updates so layout reads do not throw", async () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const onAutoscroll = vi.fn();
+    const player = {
+      autoScrollEnabled: true,
+      activeText: { isPlaying: true },
+      disableAutoScroll: vi.fn(),
+    } as unknown as AudioStore;
+    const bridge = {
+      activeEditor: undefined as EditorView | undefined,
+    } as unknown as TTSEditorBridge;
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Hello world.",
+        extensions: [
+          createTTSHighlightExtension(
+            player,
+            bridge,
+            { autoScrollPlayerView: true },
+            undefined,
+            (range) => {
+              // Calling lineBlockAt/coordsAtPos synchronously inside ViewPlugin.update throws
+              view.lineBlockAt(range.from);
+              onAutoscroll(range);
+            },
+          ),
         ],
       }),
       parent,
@@ -174,15 +254,10 @@ describe("scrollRectIntoView and CodeMirror wiring", () => {
         },
       }),
     });
-
-    // Programmatic scroll events alone must not disable autoscroll
-    view.scrollDOM.dispatchEvent(new Event("scroll"));
-    expect(disableAutoScroll).not.toHaveBeenCalled();
-
-    // Real user wheel input disables autoscroll immediately
-    view.scrollDOM.dispatchEvent(new Event("wheel"));
-    expect(disableAutoScroll).toHaveBeenCalledTimes(1);
-
+    expect(onAutoscroll).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(onAutoscroll).toHaveBeenCalledWith({ from: 0, to: 12 });
+    });
     view.destroy();
   });
 });

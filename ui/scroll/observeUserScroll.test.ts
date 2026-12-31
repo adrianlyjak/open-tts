@@ -27,10 +27,47 @@ describe("observeUserScroll", () => {
     dispose();
   });
 
-  it("fires on wheel and touchmove", () => {
+  it("fires on vertical wheel and single-finger vertical touchmove, ignoring zoom and horizontal gestures", () => {
     const { scrollEl, onUserScroll, dispose } = setup();
-    scrollEl.dispatchEvent(new Event("wheel"));
-    scrollEl.dispatchEvent(new Event("touchmove"));
+    scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: 60 }));
+    // Ignored: pinch-zoom and pure horizontal wheel
+    scrollEl.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 60, ctrlKey: true }),
+    );
+    scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaX: 60, deltaY: 0 }));
+    expect(onUserScroll).toHaveBeenCalledTimes(1);
+
+    const makeTouch = (
+      type: string,
+      touches: Array<{ clientX: number; clientY: number }>,
+    ) => {
+      const ev = new Event(type);
+      Object.defineProperty(ev, "touches", { value: touches });
+      return ev;
+    };
+    // Ignored: multi-touch pinch
+    scrollEl.dispatchEvent(
+      makeTouch("touchmove", [
+        { clientX: 0, clientY: 0 },
+        { clientX: 50, clientY: 50 },
+      ]),
+    );
+    // Ignored: horizontal swipe
+    scrollEl.dispatchEvent(
+      makeTouch("touchstart", [{ clientX: 0, clientY: 0 }]),
+    );
+    scrollEl.dispatchEvent(
+      makeTouch("touchmove", [{ clientX: 80, clientY: 10 }]),
+    );
+    expect(onUserScroll).toHaveBeenCalledTimes(1);
+
+    // Accepted: vertical single-finger drag
+    scrollEl.dispatchEvent(
+      makeTouch("touchstart", [{ clientX: 0, clientY: 0 }]),
+    );
+    scrollEl.dispatchEvent(
+      makeTouch("touchmove", [{ clientX: 5, clientY: 60 }]),
+    );
     expect(onUserScroll).toHaveBeenCalledTimes(2);
     dispose();
   });

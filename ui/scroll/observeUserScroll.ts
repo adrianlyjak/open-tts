@@ -11,10 +11,10 @@ const SCROLL_KEYS = new Set([
 const KEY_SCROLL_WINDOW_MS = 150;
 
 /**
- * Observes genuine user-initiated scroll actions on `scrollEl` (wheel, touch
- * drag, scrollbar pointer drag, or keyboard navigation that causes scrolling)
- * without mistaking programmatic smooth scrolls, resizes, or layout shifts for
- * user scrolling. Returns a cleanup function.
+ * Observes genuine user-initiated vertical scroll actions on `scrollEl` (wheel,
+ * single-finger vertical touch drag, scrollbar pointer drag, or navigation keys
+ * that cause scrolling) without mistaking programmatic smooth scrolls, pinch
+ * zoom, horizontal gestures, resizes, or layout shifts for user scrolling.
  */
 export function observeUserScroll(
   scrollEl: HTMLElement,
@@ -23,18 +23,46 @@ export function observeUserScroll(
 ): () => void {
   let draggingScrollbar = false;
   let lastScrollKeyAt = 0;
+  let touchStart: { x: number; y: number } | null = null;
 
-  const onWheel = (): void => {
+  const onWheel = (event: WheelEvent): void => {
+    if (event.ctrlKey || (event.deltaY === 0 && event.deltaX !== 0)) {
+      return;
+    }
     onUserScroll();
   };
 
-  const onTouchMove = (): void => {
+  const onTouchStart = (event: TouchEvent): void => {
+    if (event.touches.length === 1) {
+      touchStart = {
+        x: event.touches[0].clientX,
+        y: event.touches[0].clientY,
+      };
+    } else {
+      touchStart = null;
+    }
+  };
+
+  const onTouchMove = (event: TouchEvent): void => {
+    if (event.touches.length !== 1) {
+      touchStart = null;
+      return;
+    }
+    if (touchStart) {
+      const dx = Math.abs(event.touches[0].clientX - touchStart.x);
+      const dy = Math.abs(event.touches[0].clientY - touchStart.y);
+      if (dx > dy) {
+        return;
+      }
+    }
     onUserScroll();
+  };
+
+  const clearTouch = (): void => {
+    touchStart = null;
   };
 
   const onPointerDown = (event: PointerEvent): void => {
-    // Clicking the scroll container itself (its scrollbar track/thumb) rather
-    // than content inside it indicates a scrollbar drag.
     if (event.target === scrollEl) {
       draggingScrollbar = true;
     }
@@ -62,7 +90,10 @@ export function observeUserScroll(
 
   const win = scrollEl.ownerDocument.defaultView ?? window;
   scrollEl.addEventListener("wheel", onWheel, { passive: true });
+  scrollEl.addEventListener("touchstart", onTouchStart, { passive: true });
   scrollEl.addEventListener("touchmove", onTouchMove, { passive: true });
+  scrollEl.addEventListener("touchend", clearTouch, { passive: true });
+  scrollEl.addEventListener("touchcancel", clearTouch, { passive: true });
   scrollEl.addEventListener("pointerdown", onPointerDown, { passive: true });
   scrollEl.addEventListener("scroll", onScroll, { passive: true });
   win.addEventListener("pointerup", clearDrag, { passive: true });
@@ -71,7 +102,10 @@ export function observeUserScroll(
 
   return () => {
     scrollEl.removeEventListener("wheel", onWheel);
+    scrollEl.removeEventListener("touchstart", onTouchStart);
     scrollEl.removeEventListener("touchmove", onTouchMove);
+    scrollEl.removeEventListener("touchend", clearTouch);
+    scrollEl.removeEventListener("touchcancel", clearTouch);
     scrollEl.removeEventListener("pointerdown", onPointerDown);
     scrollEl.removeEventListener("scroll", onScroll);
     win.removeEventListener("pointerup", clearDrag);

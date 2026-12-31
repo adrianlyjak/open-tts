@@ -261,13 +261,15 @@ function createAutoscrollPlugin(
   return ViewPlugin.fromClass(
     class {
       private stopObservingUserScroll: () => void;
+      private destroyed = false;
+      private pendingCallbackSeq = 0;
 
       constructor(view: EditorView) {
         this.stopObservingUserScroll = observeUserScroll(
           view.scrollDOM,
           view.dom,
           () => {
-            if (bridge.activeEditor === view) {
+            if (bridge.activeEditor === view && player.activeText?.isPlaying) {
               player.disableAutoScroll();
             }
           },
@@ -297,7 +299,18 @@ function createAutoscrollPlugin(
         }
         const range = { from: active.start, to: active.end };
         if (onAutoscroll) {
-          onAutoscroll(range);
+          // Defer custom callbacks until after CodeMirror exits its update
+          // cycle so hosts can safely read layout (coordsAtPos) and scroll.
+          const seq = ++this.pendingCallbackSeq;
+          queueMicrotask(() => {
+            if (
+              !this.destroyed &&
+              seq === this.pendingCallbackSeq &&
+              bridge.activeEditor === update.view
+            ) {
+              onAutoscroll(range);
+            }
+          });
           return;
         }
         update.view.requestMeasure({
@@ -321,6 +334,7 @@ function createAutoscrollPlugin(
       }
 
       destroy(): void {
+        this.destroyed = true;
         this.stopObservingUserScroll();
       }
     },

@@ -105,7 +105,11 @@ html {
 .web-tts-editor-container {
   flex: 1;
   font-size: 14px;
-  overflow: auto;
+  overflow: hidden;
+}
+
+.web-tts-editor-container > .cm-editor {
+  height: 100%;
 }
 
 /* =================================================================
