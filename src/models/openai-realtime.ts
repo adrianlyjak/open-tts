@@ -29,6 +29,23 @@ export const OPENAI_REALTIME_VOICES = [
 const SAMPLE_RATE = 24000;
 const REQUEST_TIMEOUT_MS = 90_000;
 const OPENAI_REALTIME_SOCKET_BASE = "wss://api.openai.com/v1/realtime?model=";
+// Silent Realtime responses still carry faint room-tone noise (~-73 dBFS RMS,
+// ~-55 dBFS peak), while speech sits around -20 dBFS RMS / -5 dBFS peak.
+const SILENT_PCM_PEAK = 328; // ~-40 dBFS on 16-bit PCM
+const SILENT_PCM_RMS = 104; // ~-50 dBFS on 16-bit PCM
+
+function isSilentPcm(buffer: ArrayBuffer): boolean {
+  const samples = new Int16Array(buffer);
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+    sumSq += abs * abs;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  return peak < SILENT_PCM_PEAK && rms < SILENT_PCM_RMS;
+}
 
 interface RealtimeServerEvent {
   type?: string;
@@ -291,6 +308,10 @@ function collectRealtimeAudio(
           for (const chunk of chunks) {
             merged.set(new Uint8Array(chunk), offset);
             offset += chunk.byteLength;
+          }
+          if (/\p{L}|\p{N}/u.test(spokenText) && isSilentPcm(merged.buffer)) {
+            fail(new TTSErrorInfo("OpenAI Realtime returned silent audio"));
+            return;
           }
           cleanup();
           resolve(merged.buffer);
