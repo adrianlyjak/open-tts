@@ -24,14 +24,19 @@ export function onMultiTextChanged(
         if (isAffected) {
           for (const [track, idx] of chunks.map((x, i) => [x, i] as const)) {
             const isLast = idx === chunks.length - 1;
-            const isAddAtVeryEnd = isLast && position === end;
+            const isAddAtVeryEnd =
+              isLast && position === end && !track.embedded;
             const isTrackAffected = left < track.end || isAddAtVeryEnd;
 
             if (isTrackAffected) {
               track.end += text.length;
-              if (position < track.start) {
+              if (
+                position < track.start ||
+                (track.embedded && position === track.start)
+              ) {
                 track.start += text.length;
-              } else {
+              } else if (!track.embedded) {
+                // embedded text isn't in the document, so only its range grows
                 const split = position - track.start;
                 const updatedText =
                   track.text.slice(0, split) + text + track.text.slice(split);
@@ -75,7 +80,7 @@ export function onMultiTextChanged(
               const removedBefore = Math.max(0, track.start - left);
               const removed = Math.min(
                 right - Math.max(left, track.start),
-                track.text.length,
+                track.end - track.start,
               );
               update = {
                 updateType: "left",
@@ -109,7 +114,8 @@ export function onMultiTextChanged(
             //     return `${x}: '${(track as any)[x]}' -> '${(updates as any)[x]}'`;
             //   }),
             // );
-            if (rawText !== undefined) {
+            // embedded text isn't in the document, so only its range changes
+            if (rawText !== undefined && !track.embedded) {
               const cleanedText = cleanMarkup(rawText);
 
               if (rawText != track.rawText) {

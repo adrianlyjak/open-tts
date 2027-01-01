@@ -46,6 +46,8 @@ export default function cleanMarkup(md: string) {
         .replace(/^#/, "")
         .replace("#", ", "),
     )
+    // Remove obsidian block ids (" ^block-id" ending a line, or on a line of its own)
+    .replace(/(?:^|[ \t]+)\^[A-Za-z0-9-]+[ \t]*$/gm, "")
     // Remove blockquotes
     .replace(/^(\n)?\s{0,3}>\s?/gm, "$1")
     // .replace(/(^|\n)\s{0,3}>\s?/g, '\n\n')
@@ -104,7 +106,7 @@ export default function cleanMarkup(md: string) {
  * @param md - The markdown content to process
  * @returns The markdown content with frontmatter removed
  */
-function removeFrontMatter(md: string): string {
+export function removeFrontMatter(md: string): string {
   if (!md) {
     return "";
   }
