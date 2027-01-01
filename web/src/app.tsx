@@ -104,6 +104,8 @@ const App: FC<{
       <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <WebEditor
           store={store}
+          sink={sink}
+          settings={settingsStore.settings}
           onEditorReady={setEditorView}
           bridge={obsidianBridge.current}
         />

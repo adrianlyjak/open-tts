@@ -2,10 +2,11 @@ import * as React from "react";
 import { useEffect, useRef } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
-import { AudioStore } from "open-tts";
+import { AudioSink, AudioStore, TTSPluginSettings } from "open-tts";
 import {
   createTTSHighlightExtension,
   createPlayerSynchronizer,
+  createWordHighlightExtension,
 } from "open-tts/ui";
 import { WebObsidianBridge } from "./WebBridge";
 
@@ -15,9 +16,11 @@ const STORAGE_KEYS = {
 
 export const WebEditor: React.FC<{
   store: AudioStore;
+  sink: AudioSink;
+  settings: TTSPluginSettings;
   onEditorReady: (editor: EditorView) => void;
   bridge: WebObsidianBridge;
-}> = ({ store, onEditorReady, bridge }) => {
+}> = ({ store, sink, settings, onEditorReady, bridge }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const syncDisposerRef = useRef<(() => void) | null>(null);
@@ -51,6 +54,12 @@ export const WebEditor: React.FC<{
           bridge,
           { autoScrollPlayerView: true },
           webTTSTheme,
+        ),
+        createWordHighlightExtension(
+          store,
+          sink,
+          settings,
+          () => bridge.activeEditor,
         ),
         // Save text on changes
         EditorView.updateListener.of((update) => {
@@ -122,7 +131,7 @@ export const WebEditor: React.FC<{
       bridge.setActiveEditor(undefined);
       view.destroy();
     };
-  }, [store, onEditorReady, bridge]);
+  }, [store, sink, settings, onEditorReady, bridge]);
 
   return (
     <div className="web-tts-editor">

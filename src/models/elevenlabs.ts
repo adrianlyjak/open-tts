@@ -1,5 +1,10 @@
 import type { TTSPluginSettings } from "../player/TTSPluginSettings";
 import type { AudioData } from "./tts-model";
+import { base64ToArrayBuffer } from "../util/misc";
+import {
+  CharacterAlignment,
+  wordTimingsFromAlignment,
+} from "../util/wordTiming";
 import {
   AudioTextContext,
   ErrorMessage,
@@ -102,7 +107,7 @@ export async function elevenLabsCallTextToSpeech(
   }
 
   const response = await fetch(
-    `${ELEVENLABS_API_URL}/v1/text-to-speech/${options.voice}?output_format=mp3_44100_128`,
+    `${ELEVENLABS_API_URL}/v1/text-to-speech/${options.voice}/with-timestamps?output_format=mp3_44100_128`,
     {
       method: "POST",
       headers: {
@@ -110,13 +115,26 @@ export async function elevenLabsCallTextToSpeech(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(requestBody),
+      redirect: "error",
       signal,
     },
   );
 
   await validate200ElevenLabs(response);
-  const buf = await response.arrayBuffer();
-  return { data: buf, format: "mp3" };
+  const body: {
+    audio_base64?: string | null;
+    alignment?: CharacterAlignment | null;
+  } = await response.json();
+  if (!body.audio_base64) {
+    throw new Error("No audio content received from ElevenLabs API");
+  }
+  return {
+    data: base64ToArrayBuffer(body.audio_base64),
+    format: "mp3",
+    wordTimings: body.alignment?.characters.length
+      ? wordTimingsFromAlignment(body.alignment)
+      : undefined,
+  };
 }
 
 export type ElevenLabsVoice = {

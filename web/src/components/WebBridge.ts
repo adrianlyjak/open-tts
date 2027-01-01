@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import * as mobx from "mobx";
 import { AudioStore } from "open-tts";
 import { TTSEditorBridge } from "open-tts/ui";
 
@@ -15,7 +16,12 @@ export class WebBridgeImpl implements WebObsidianBridge {
   constructor(
     private store: AudioStore,
     private onOpenSettings: () => void,
-  ) {}
+  ) {
+    mobx.makeObservable(this, {
+      activeEditor: mobx.observable.ref,
+      setActiveEditor: mobx.action,
+    });
+  }
 
   setActiveEditor(editor: EditorView | undefined) {
     this.activeEditor = editor;
